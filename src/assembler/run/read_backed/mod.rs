@@ -10,18 +10,25 @@ mod tests;
 mod tiling;
 mod trimming;
 
-use super::{encode, Reads, K};
+use super::{encode, rolling_canonical_kmers, Reads, EXCLUSIVE_EVIDENCE_FLOOR, K};
 use std::io;
 
 type Entry = (String, Vec<u8>);
 
-pub(super) fn write(path: &str, contigs: &[Vec<u8>], reads: &Reads) -> io::Result<usize> {
+pub(super) fn write(
+    path: &str,
+    contigs: &[Vec<u8>],
+    reads: &Reads,
+    anchor: usize,
+) -> io::Result<usize> {
     if contigs.is_empty() {
         return output::write(path, &[]).map(|()| 0);
     }
     let hits = index::build(contigs);
     let statistics = scoring::count(contigs, reads, &hits);
-    let chosen = ranking::best(contigs, &statistics);
+    let base = ranking::best(&contigs[..anchor.min(contigs.len())], &statistics);
+    let chosen = ranking::monotone_best(contigs, base, reads);
+    eprintln!("IVANKA_MONOTONE_CHOICE base=[{}] chosen=[{}]", base, chosen);
     let repaired = circle::repair(&contigs[chosen], &statistics.depth[chosen], reads);
     let (sequence, depth): (&[u8], &[u32]) = match &repaired {
         Some((seq, depths)) => (seq, depths),

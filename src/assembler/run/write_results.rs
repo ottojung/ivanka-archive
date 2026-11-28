@@ -8,9 +8,10 @@ pub(super) fn write(
     contigs: &[Vec<u8>],
     reads: &Reads,
     standard: bool,
+    anchor: usize,
 ) -> io::Result<usize> {
     if standard {
-        read_backed::write(out, contigs, reads)
+        read_backed::write(out, contigs, reads, anchor)
     } else {
         write_fasta(out, contigs)?;
         Ok(contigs.len())

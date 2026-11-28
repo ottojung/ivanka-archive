@@ -2,7 +2,7 @@
 
 use super::{rolling_canonical_kmers, HashMap, HashSet};
 
-pub(super) const EXCLUSIVE_EVIDENCE_FLOOR: usize = 128;
+pub(crate) const EXCLUSIVE_EVIDENCE_FLOOR: usize = 128;
 const MIN_EXCLUSIVE_SUPPORT: u32 = 3;
 
 /// Count DISTINCT canonical keys absent from retained contigs and sampled in

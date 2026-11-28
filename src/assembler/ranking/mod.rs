@@ -9,6 +9,7 @@ mod report;
 mod selection;
 mod selection_read;
 pub(super) type ContigSelection = (Vec<Vec<u8>>, Vec<(Vec<u8>, usize)>);
+pub(crate) use exclusive::EXCLUSIVE_EVIDENCE_FLOOR;
 pub(super) use kmer::canonical_kmer;
 pub(super) use selection::select_supported_contigs_with_kmers;
 pub(super) use selection_read::select_with_read_evidence;

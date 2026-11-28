@@ -1,6 +1,5 @@
 use super::exclusive_fixtures::sequence;
 use super::read_evidence_reads::{cleanup, write_pairs};
-use super::*;
 
 #[test]
 fn ordinary_selection_uses_bounded_read_derived_exclusive_keys() {
@@ -22,7 +21,7 @@ fn ordinary_selection_uses_bounded_read_derived_exclusive_keys() {
         16,
         0,
     );
-    let new = super::ranking::select_with_read_evidence(
+    let (new, anchor) = super::ranking::select_with_read_evidence(
         vec![major, minor],
         vec![300, 150],
         16,
@@ -30,9 +29,13 @@ fn ordinary_selection_uses_bounded_read_derived_exclusive_keys() {
         &reads.seed_counts,
     );
     assert_eq!(
-        (old.len(), new.len()),
-        (1, 2),
-        "read evidence must reach ordinary selection"
+        (old.len(), new.len(), anchor),
+        (1, 2, 1),
+        "read evidence must append, never displace the strict base contig"
+    );
+    assert_eq!(
+        new[0], old[0],
+        "the already-retained abundant truth must stay first and unchanged"
     );
     cleanup(&a, &b);
 }
