@@ -188,6 +188,65 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reference or truth"):
             exe.assert_reference_blind(["podman", "run", "hidden-truth"])
 
+    def test_pinned_inventory_normalizes_sha256_prefixed_ids(self):
+        manifest = "7" * 64
+        local_id = "8" * 64
+        (self.root / "storage.conf").write_text("[storage]\n")
+        output = ("sha256:" + local_id + "\t"
+                  + json.dumps(["localhost/unicycler@sha256:" + manifest])
+                  + "\n")
+        with patch.object(
+                exe.subprocess, "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, stdout=output, stderr="")) as run:
+            resolved = exe.resolve_image_id(
+                manifest, storage_conf=self.root / "storage.conf")
+        self.assertEqual(resolved, local_id)
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["CONTAINERS_STORAGE_CONF"],
+                         str((self.root / "storage.conf").resolve()))
+
+    def test_image_identity_resolution_preserves_legacy_ids(self):
+        local_id = "b" * 64
+        inventory = [(local_id, frozenset())]
+        self.assertEqual(exe.resolve_image_id(local_id, inventory=inventory),
+                         local_id)
+        case = exe.load_physical(self.physical)[0]
+        argv = exe.micall_argv(
+            "skesa", local_id, case, self.px / "out",
+            image_resolver=lambda value: exe.resolve_image_id(
+                value, inventory=inventory))
+        self.assertIn(local_id, argv)
+        self.assertNotIn("sha256:" + local_id, " ".join(argv))
+
+    def test_manifest_digest_binds_only_to_exact_pinned_local_id(self):
+        manifest = "c" * 64
+        local_id = "d" * 64
+        inventory = [(local_id, frozenset({"localhost/ivanka-exploratory-"
+                                           "unicycler@sha256:" + manifest}))]
+        self.assertEqual(exe.resolve_image_id(manifest, inventory=inventory),
+                         local_id)
+        case = exe.load_physical(self.physical)[0]
+        argv = exe.micall_argv(
+            "unicycler", manifest, case, self.px / "out",
+            image_resolver=lambda value: exe.resolve_image_id(
+                value, inventory=inventory))
+        self.assertIn(local_id, argv)
+        self.assertNotIn(manifest, " ".join(argv))
+
+    def test_unbound_or_ambiguous_image_identity_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "not uniquely bound"):
+            exe.resolve_image_id("e" * 64, inventory=[("f" * 64, frozenset())])
+        digest = "a" * 64
+        inventory = [("b" * 64, frozenset({"repo@sha256:" + digest})),
+                     ("c" * 64, frozenset({"other@sha256:" + digest}))]
+        with self.assertRaisesRegex(ValueError, "not uniquely bound"):
+            exe.resolve_image_id(digest, inventory=inventory)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            exe.resolve_image_id("b" * 64, inventory=[
+                ("b" * 64, frozenset()),
+                ("c" * 64, frozenset({"repo@sha256:" + "b" * 64}))])
+
     def test_run_guarded_delegates_once_and_hashes_final_max(self):
         case = exe.load_physical(self.physical)[0]
         arm = {"tool_id": "skesa", "cohort": "physical",

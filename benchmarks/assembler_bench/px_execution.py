@@ -8,7 +8,9 @@ worker; no live process is started by importing or testing this module.
 import argparse
 import csv
 import json
+import os
 import secrets
+import subprocess
 from pathlib import Path
 
 from . import exploratory_policy, job_temp, px_metrics, px_retention
@@ -89,12 +91,63 @@ def _reads_mount(case):
     return reads
 
 
-def micall_argv(tool, image, case, output_dir, *, timeout=2400):
+def _pinned_image_inventory(storage_conf):
+    """Read-only exact inventory from the one Podman store PX policy allows."""
+    conf = Path(storage_conf).resolve(strict=True)
+    env = {**os.environ, "CONTAINERS_STORAGE_CONF": str(conf)}
+    result = subprocess.run(
+        ["podman", "images", "--no-trunc", "--format",
+         "{{.ID}}\t{{json .RepoDigests}}"],
+        env=env, check=True, text=True, capture_output=True, timeout=30)
+    inventory = []
+    for line in result.stdout.splitlines():
+        image_id, _, digests = line.partition("\t")
+        image_id = image_id.removeprefix("sha256:")
+        if not sched.SHA256.fullmatch(image_id):
+            raise ValueError("invalid local image identifier in pinned store")
+        inventory.append((image_id, frozenset(json.loads(digests))))
+    return inventory
+
+
+def resolve_image_id(image, *, inventory=None, storage_conf=None):
+    """Resolve a source-bound manifest digest to its exact local image ID.
+
+    Legacy rows already pin local image IDs. Canonical receipts may instead
+    bind an immutable manifest digest (``image@sha256:...``). Podman cannot
+    run a bare digest with ``--pull=never``, so map only an exact RepoDigest
+    match in the pinned store; never substitute, relabel or rewrite the
+    registry identity or prior observations.
+    """
+    if not sched.SHA256.fullmatch(image or ""):
+        raise ValueError("PX run requires a source-bound image identity")
+    if inventory is None:
+        if storage_conf is None:
+            raise ValueError("pinned Podman storage config is required")
+        inventory = _pinned_image_inventory(storage_conf)
+    manifest = "sha256:" + image
+    by_id = [image_id for image_id, _ in inventory if image_id == image]
+    by_digest = [image_id for image_id, digests in inventory
+                 if any(value == manifest or value.endswith("@" + manifest)
+                        for value in digests)]
+    if by_id:
+        if by_digest and set(by_id) != set(by_digest):
+            raise ValueError("image identity is ambiguous in pinned store")
+        return image
+    if len(by_digest) != 1:
+        raise ValueError("source image digest not uniquely bound in pinned store")
+    return by_digest[0]
+
+
+def micall_argv(tool, image, case, output_dir, *, timeout=2400,
+                image_resolver=None):
     """Build the exact foreground Podman+MiCall argv for one case."""
     if tool not in exploratory_policy.EXPERIMENTAL:
         raise ValueError("unregistered PX explorer cannot be executed")
     if not sched.SHA256.fullmatch(image or ""):
         raise ValueError("PX run requires a source-bound image digest")
+    local_image = image_resolver(image) if image_resolver else image
+    if not sched.SHA256.fullmatch(local_image or ""):
+        raise ValueError("resolved image identity is not a 64-hex local ID")
     argv = [
         "podman", "run", "--rm", "--pull=never", "--userns=host", "--cpus=2",
         "--name", "px-" + tool + "-" + secrets.token_hex(8),
@@ -102,7 +155,7 @@ def micall_argv(tool, image, case, output_dir, *, timeout=2400):
         "-v", f"{_reads_mount(case)}:/reads:ro",
         "-v", f"{Path(output_dir).resolve()}:/results:rw",
         "-v", f"{TIMER}:/ivanka-timer.py:ro",
-        "--entrypoint", "/opt/venv/bin/python", image,
+        "--entrypoint", "/opt/venv/bin/python", local_image,
         "/ivanka-timer.py", "/results/timing.json",
         "micall", "analyze", "sample",
         "/reads/" + Path(case.r1).name, "/reads/" + Path(case.r2).name,
@@ -167,13 +220,13 @@ def _verify_case_binding(arm, case):
 
 
 def run_guarded(registry, baseline, arm, case, output_dir, operate,
-                reserve_bytes=RESERVE_BYTES):
+                reserve_bytes=RESERVE_BYTES, image_resolver=None):
     """Delegate ONE case to the locked launcher; never loop over a cohort."""
     _verify_case_binding(arm, case)
     report = {"alias": arm["alias"], "cohort": arm["cohort"],
               "input_sha256": arm["input_sha256"]}
     argv = micall_argv(arm["tool_id"], arm["image_sha256"], case,
-                       output_dir)
+                       output_dir, image_resolver=image_resolver)
     state = operate(registry, baseline, arm["tool_id"], "pilot", argv,
                     reserve_bytes)
     # A changed input invalidates attribution even if the container reported
@@ -417,16 +470,18 @@ class SupervisedRunner:
     """Runner adapter for ``px_supervisor.BackgroundSupervisor``."""
 
     def __init__(self, registry, baseline, operate, root,
-                 reserve_bytes=RESERVE_BYTES):
+                 reserve_bytes=RESERVE_BYTES, image_resolver=None):
         self.registry, self.baseline, self.operate = registry, baseline, operate
         self.root, self.reserve_bytes = Path(root), reserve_bytes
+        self.image_resolver = image_resolver
 
     def __call__(self, arm, case, reserve_bytes=None):
         output = self.root / "outputs" / (arm["tool_id"] + "-" + arm["alias"])
         output.mkdir(parents=True, exist_ok=True)
         reserve = self.reserve_bytes if reserve_bytes is None else reserve_bytes
         return run_guarded(self.registry, self.baseline, arm, case, output,
-                           self.operate, reserve)
+                           self.operate, reserve,
+                           image_resolver=self.image_resolver)
 
 
 def checked_baseline(root, registry):
@@ -514,10 +569,17 @@ def main():
         return
     # BackgroundSupervisor.start is the authoritative fresh plan/handoff
     # check. Hashing the entire cohort here as well adds no new protection.
-    baseline = checked_baseline(args.root, exploratory_policy.checked(args.registry))
+    policy = exploratory_policy.checked(args.registry)["policy"]
+    baseline = checked_baseline(args.root, policy)
     if baseline is None:
         raise ValueError("missing or changed PX storage baseline")
-    runner = SupervisedRunner(args.registry, baseline, launch.operate, args.root)
+    storage_conf = Path(policy["dedicated_podman_storage_conf"])
+
+    def bind_image(value):
+        return resolve_image_id(value, storage_conf=storage_conf)
+
+    runner = SupervisedRunner(args.registry, baseline, launch.operate,
+                              args.root, image_resolver=bind_image)
     result = sup.BackgroundSupervisor(args.registry, baseline, source, args.root,
                                       runner,
                                       diagnostics=posthoc_extract_and_retain
