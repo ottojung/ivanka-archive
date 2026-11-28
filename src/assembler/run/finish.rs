@@ -1,6 +1,6 @@
 use super::{
-    append_preserving_diversity, canonical_kmer, select_supported_contigs,
-    select_supported_contigs_with_kmers, write_snv_audit,
+    append_preserving_diversity, canonical_kmer, select_supported_contigs_with_kmers,
+    select_with_read_evidence, write_snv_audit,
 };
 use std::error::Error;
 
@@ -30,8 +30,15 @@ pub(super) fn write(
             &reads.seed_counts,
         )
     } else {
+        // Bounded read-derived keys, never an unphased SNV promotion.
         (
-            select_supported_contigs(contigs, supporting_counts, max, protected_seed_count),
+            select_with_read_evidence(
+                contigs,
+                supporting_counts,
+                max,
+                protected_seed_count,
+                &reads.seed_counts,
+            ),
             Vec::new(),
         )
     };
@@ -44,10 +51,7 @@ pub(super) fn write(
     let count = super::write_results::write(out, &contigs, &reads, standard)?;
     if let Some(path) = audit_path {
         let count = write_snv_audit(&path, &audit, &contigs, &reads.seed_counts, canonical_kmer)?;
-        eprintln!(
-            "Ivanka separately observed {} unphased SNV alternatives",
-            count
-        );
+        eprintln!("Ivanka separately observed {count} unphased SNV alternatives");
     }
     Ok(count)
 }

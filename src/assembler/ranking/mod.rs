@@ -7,9 +7,11 @@ mod kmer;
 mod redundancy;
 mod report;
 mod selection;
+mod selection_read;
 pub(super) type ContigSelection = (Vec<Vec<u8>>, Vec<(Vec<u8>, usize)>);
 pub(super) use kmer::canonical_kmer;
 pub(super) use selection::select_supported_contigs_with_kmers;
+pub(super) use selection_read::select_with_read_evidence;
 pub(super) fn select_supported_contigs(
     seqs: Vec<Vec<u8>>,
     counts: Vec<usize>,
