@@ -26,6 +26,12 @@ pub(super) fn write(path: &str, contigs: &[Vec<u8>], reads: &Reads) -> io::Resul
     let hits = index::build(contigs);
     let statistics = scoring::count(contigs, reads, &hits);
     let chosen = ranking::best(contigs, &statistics);
+    if let Some((per_mille, first, repeat)) = index::uniqueness::repeated_path(&contigs[chosen]) {
+        eprintln!(
+            "IVANKA_READ_BACKED_REPEATED_PATH per_mille={} windows=[{}:{}]",
+            per_mille, first, repeat
+        );
+    }
     selection(contigs.len(), chosen, &statistics);
     let mut selected = output::component(contigs, reads, &statistics, chosen);
     for candidate in ranking::additional(contigs, &statistics, chosen) {
