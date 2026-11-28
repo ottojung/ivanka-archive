@@ -1,0 +1,55 @@
+# Prospective PX image-binding control cutover (source-only, NOT executed)
+
+Reviewed PR608 source: `ottojung/ivanka` branch
+`agent/1g3L8XZ2-px-image-resolution-binding-20261128` @
+`0072d41745f352d99177c62a8b04db4b00e4c1e8`.
+
+Prospective cutover branch (this tree, on EXACT live control base
+`b8720600c9f10e71472b2b55210badeabc257a81`):
+`agent/1g3L8XZ2-px-image-cutover-20261128` @
+`5fcab1f844ec9de271536e96bacbb82c3dbfd9b2`.
+
+Live control at preflight: `/workspace/ivanka-px-control-cutover` HEAD
+`b8720600c9f10e71472b2b55210badeabc257a81`. No live file was changed.
+
+## Exact immutable cutover files (sha256)
+
+| path | live/base bytes | reviewed prospective bytes |
+|---|---|---|
+| `benchmarks/assembler_bench/px_execution.py` | `aafaa2f1f68709d83226f5f0f9c02c36e13e038938289917e62925ff25c54d58` | `2e9aff6c3a03cc65067b62f7663f805ba4f6747e343a8b5b8bf4de92bf73cba8` |
+| `benchmarks/assembler_bench/px_control_identity.json` | `8891c6520f9aaa652ce0f9bde800513333ebdc0f57f4986777ad9fc4189d0286` | `115bc8b698b3397bc70d1f2141661722d16e39bea200a17df9b5e515a21bd8c3` |
+| `benchmarks/assembler_bench/px_guard_source.py` | `073760e54137acd6cbbe913c4a6cfa8ad2c59d12285ca9380023a7deec670d69` | `15ae19fffd76b6a0fcb5f12656d9d251c2729448167a3068470607e2d4335281` |
+
+Other pins carried in the prospective `px_guard_source.py`:
+`CONTROL_IDENTITY_SHA256 = 115bc8b6...`; canonicalized
+`CONTROL_GUARD_SOURCE_SHA256 = a9528e4f3275f1b03d5cbf7d62de061d4fb5f70e928d03c87438c9ade4c1458a`.
+`px_image_cutover_preflight.py` sha256
+`f13ef0ef4b2f6be9e09054ac20605fe7fad82fda482475376e28a6c2f77c7dbd`.
+
+## Preflight (already run read-only, exit 0)
+`PYTHONPATH=benchmarks python3 -m assembler_bench.px_image_cutover_preflight`
+from this prospective tree: live HEAD matches base; prospective identity and
+guard-source constants match their declared hashes; all nine pilot images
+resolve in the pinned store. Unicycler manifest `7eded278...` maps to local ID
+`bec004a8d0e134a06c39d45ee17d38dd53d1e536783ae61e80242143501c2a9a`; the
+other eight IDs pass through unchanged. Regression suites: 114 tests pass
+(px_execution, px_guard_source, px_cohort_scheduler, exploratory_policy,
+startup identity); ruff/diff-check clean.
+
+## Authorized cutover (only after coordinator/scheduler owner approval)
+1. Re-verify live HEAD `b8720600` and the three base hashes above.
+2. Copy exactly the three prospective files from this immutable tree into
+   `/workspace/ivanka-px-control-cutover`; do not touch any other source,
+   registry, receipt, image store, frozen data, roster or site file.
+3. Re-run the preflight and the regression suites; require exit 0 and
+   `px_guard_source.verify()` success on the new pins.
+4. Only then permit supervisor admission and one fresh R001 retry classified
+   `binding_unavailable`, using a new attempt binding.
+
+## Rollback
+Under the same named approval, restore the three paths from the immutable base
+commit with exact base hashes:
+`git -C /workspace/ivanka-px-control-cutover checkout b8720600 -- <three paths>`
+then re-verify the three base hashes, re-run `px_guard_source.verify()` and the
+regression suites. No published git history is rewritten; the reviewed PR608
+and prospective cutover branches remain intact for re-review.
