@@ -1,8 +1,8 @@
 use super::*;
 use std::collections::HashMap;
 
-fn sequence(len: usize) -> Vec<u8> {
-    let mut x = 0x9e3779b97f4a7c15u64;
+fn sequence_with_seed(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed;
     (0..len)
         .map(|_| {
             x ^= x << 13;
@@ -11,6 +11,10 @@ fn sequence(len: usize) -> Vec<u8> {
             b"ACGT"[(x & 3) as usize]
         })
         .collect()
+}
+
+fn sequence(len: usize) -> Vec<u8> {
+    sequence_with_seed(len, 0x9e3779b97f4a7c15u64)
 }
 
 fn sample(seq: &[u8], depth: u32, sampled: &mut HashMap<u64, u32>) {
@@ -70,6 +74,50 @@ fn exclusive_kmers_without_read_support_are_not_enough() {
         (kept.len(), audit.len()),
         (1, 1),
         "single-depth exclusive words are not independent evidence"
+    );
+}
+
+#[test]
+fn repeated_single_novel_key_does_not_meet_floor() {
+    let major = sequence(9000);
+    let mut candidate = major.clone();
+    // Many novel POSITIONS, one novel DISTINCT canonical key. Counting
+    // positions would let this fail-closed control cross the floor.
+    candidate.extend(vec![b'A'; 400]);
+    let mut sampled = HashMap::new();
+    sample(&major, 10, &mut sampled);
+    sample(&candidate, 10, &mut sampled);
+    let (kept, audit) = select_supported_contigs_with_kmers(
+        vec![major, candidate],
+        vec![300, 150],
+        16,
+        0,
+        &sampled,
+    );
+    assert_eq!(
+        (kept.len(), audit.len()),
+        (1, 1),
+        "a repeated single word is not 128 distinct loci"
+    );
+}
+
+#[test]
+fn phase_negative_mosaic_is_not_promoted() {
+    let major = sequence(9000);
+    // A second deterministic path from a different seed.
+    let other = sequence_with_seed(9000, 0x2545f4914f6cdd1du64);
+    let mut mosaic = major.clone();
+    mosaic.splice(4500..4560, other[3000..3060].iter().copied());
+    let mut sampled = HashMap::new();
+    sample(&major, 10, &mut sampled);
+    sample(&other, 10, &mut sampled);
+    sample(&mosaic, 10, &mut sampled);
+    let (kept, audit) =
+        select_supported_contigs_with_kmers(vec![major, mosaic], vec![300, 150], 16, 0, &sampled);
+    assert_eq!(
+        (kept.len(), audit.len()),
+        (1, 1),
+        "a phase-negative mosaic with too little private evidence is withheld, not promoted as a phased path"
     );
 }
 

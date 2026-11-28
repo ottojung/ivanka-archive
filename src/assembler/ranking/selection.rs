@@ -36,16 +36,19 @@ pub(crate) fn select_supported_contigs_with_kmers(
             &retained_support,
             sampled,
         );
-        let redundant = !is_seed && valid > 0 && (shared * 20 >= valid * 19 || short_shadow);
-        // A high overlap fraction alone is not enough to discard a haplotype
-        // path: keep it when it carries a substantial set of read-supported
-        // 31-mers that no retained contig already represents.
-        let exclusive = if redundant {
+        // Short fragments shadowed by a much longer supported contig keep the
+        // original strict rule; they can divert MiCall remapping and are not
+        // independent loci. Only the equal-length high-overlap rule admits the
+        // distinct-key evidence floor.
+        let high_overlap = !is_seed && valid > 0 && shared * 20 >= valid * 19;
+        let exclusive = if high_overlap {
             redundancy::exclusive_support(&seq, &represented, sampled)
         } else {
             0
         };
-        if redundant && exclusive < redundancy::EXCLUSIVE_EVIDENCE_FLOOR {
+        if (high_overlap && exclusive < redundancy::EXCLUSIVE_EVIDENCE_FLOOR)
+            || (!is_seed && valid > 0 && short_shadow)
+        {
             super::report::duplicate(snv, seq, support, &mut variants, &mut duplicates);
             continue;
         }
