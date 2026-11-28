@@ -1,18 +1,4 @@
-use super::{circle, ranking, scoring::Statistics, tiling, Entry, Reads};
-use std::fs::File;
-use std::io::{self, BufWriter, Write};
-
-/// One complete FASTA replacement; no partially ranked output is exposed.
-pub(super) fn write(path: &str, entries: &[Entry]) -> io::Result<()> {
-    let mut output = BufWriter::new(File::create(path)?);
-    for (header, sequence) in entries {
-        output.write_all(header.as_bytes())?;
-        output.write_all(b"\n")?;
-        output.write_all(sequence)?;
-        output.write_all(b"\n")?;
-    }
-    output.flush()
-}
+use super::{circle, index, ranking, scoring::Statistics, tiling, Entry, Reads};
 
 // A component with a read-unsubstantiated internal join contributes both
 // flanks instead of one bridge. Every rendered piece is a subsequence of the
@@ -38,7 +24,17 @@ pub(super) fn component(
     if repaired.is_some() {
         eprintln!("IVANKA_READ_BACKED_REOPENED_CYCLE len={}", sequence.len());
     }
-    ranking::pieces(joined, sequence.len())
+    let intervals = match (joined, index::separation::boundary(sequence, depth)) {
+        (None, Some(split)) => {
+            eprintln!(
+                "IVANKA_READ_BACKED_PATH_SEPARATED split={split} len={}",
+                sequence.len()
+            );
+            vec![(0, split), (split, sequence.len())]
+        }
+        (junction, _) => ranking::pieces(junction, sequence.len()),
+    };
+    intervals
         .into_iter()
         .enumerate()
         .flat_map(|(index, (from, to))| {

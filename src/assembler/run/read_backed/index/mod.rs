@@ -2,7 +2,11 @@
 mod build;
 #[cfg(test)]
 mod fixtures;
+mod private;
 mod seed;
+pub(super) mod separation;
+#[cfg(test)]
+mod separation_tests;
 pub(super) mod uniqueness;
 #[cfg(test)]
 mod uniqueness_controls;

@@ -3,7 +3,7 @@
 
 use super::seed;
 
-const WINDOW: usize = 2000;
+pub(in crate::assembler::run::read_backed) const WINDOW: usize = 2000;
 const STRIDE: usize = 1000;
 const MIN_SHARED_PER_MILLE: u32 = 250;
 
