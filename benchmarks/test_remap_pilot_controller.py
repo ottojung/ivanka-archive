@@ -929,6 +929,20 @@ class WallTimingBindingTests(unittest.TestCase):
         self.assertEqual(gexec.wall_seconds_from_attempt(self.root),
                          599.944011035)
 
+    def test_wall_limit_and_exact_timing_bytes_are_bound(self):
+        raw = json.dumps({
+            "timing_origin": "micall_in_container_monotonic_v1",
+            "seconds": 599.944011035, "exit_code": 0}).encode()
+        (self.root / "timing.json").write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(gexec.wall_seconds_from_attempt(
+            self.root, wall_limit=2400, expected_sha256=digest), 599.944011035)
+        self.assertIsNone(gexec.wall_seconds_from_attempt(
+            self.root, wall_limit=100, expected_sha256=digest))
+        self.assertIsNone(gexec.wall_seconds_from_attempt(
+            self.root, wall_limit=2400, expected_sha256="0" * 64))
+        self.assertEqual(gexec.timing_digest_from_attempt(self.root), digest)
+
     def test_rejects_wrong_origin_or_nonzero_exit(self):
         for record in ([
             {"timing_origin": "other", "seconds": 12.0, "exit_code": 0},
