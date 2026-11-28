@@ -11,7 +11,7 @@ pub(in super::super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -
         (Vec::new(), Vec::new(), Vec::new());
     let mut exclusive_ranges = vec![Vec::new(); contigs.len()];
     for oriented in reads.seqs.chunks_exact(4).take(80_000) {
-        let (matched, exclusive) = scan::pair_loci(hits, &oriented[0], &oriented[2]);
+        let ((matched, exclusive), ambiguous) = scan::pair_loci(hits, &oriented[0], &oriented[2]);
         let pair = pair_masks.len();
         pair_signatures.push(evidence::signature(&oriented[0], &oriented[2]));
         let mut mask = 0u16;
@@ -21,7 +21,9 @@ pub(in super::super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -
             }
             mask |= 1 << candidate;
             pairs[candidate] += 1;
-            spans[candidate].push(spans::extremes(&loci));
+            if ambiguous & (1 << candidate) == 0 {
+                spans[candidate].push(spans::extremes(&loci));
+            }
             for locus in loci {
                 depth[candidate][locus] += 1;
             }

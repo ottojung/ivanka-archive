@@ -13,7 +13,7 @@ pub(in super::super) struct Statistics {
     pub(in super::super) pair_signatures: Vec<u64>,
     /// Exclusive locus ranges per candidate as (pair_index, min_locus, max_locus).
     pub(in super::super) exclusive_ranges: Vec<Vec<(u32, u32, u32)>>,
-    /// Extreme mapped loci of each supporting original pair, per candidate.
+    /// Extreme loci of pairs without incompatible same-mate placements.
     pub(in super::super) spans: Vec<Vec<(usize, usize)>>,
 }
 

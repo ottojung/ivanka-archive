@@ -2,6 +2,8 @@ mod diversity;
 mod duplicates;
 mod loci;
 mod scan_equivalence;
+mod span_candidate_scope;
+mod span_coherence;
 mod support;
 
 #[cfg(test)]

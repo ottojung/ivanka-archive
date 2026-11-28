@@ -43,12 +43,12 @@ fn one_pass_matches_per_locus_scan_on_adversarial_hits() {
     for first in &keys {
         for second in &keys {
             assert_eq!(
-                pair_loci(&hits, first, second),
+                pair_loci(&hits, first, second).0,
                 legacy(&hits, first, second)
             );
         }
     }
-    let (matched, exclusive) = pair_loci(&hits, &key(b'A'), &key(b'C'));
+    let ((matched, exclusive), _) = pair_loci(&hits, &key(b'A'), &key(b'C'));
     assert_eq!(matched[&1].len(), 8);
     assert_eq!(exclusive[&1].len(), 8);
     assert!(!exclusive.contains_key(&0));
