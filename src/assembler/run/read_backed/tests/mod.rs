@@ -31,6 +31,8 @@ pub(super) fn reads_with(paths: &[Vec<u8>]) -> Reads {
     }
 }
 
+mod final_output_cases;
+mod final_output_helpers;
 mod private_evidence_cases;
 mod ranking_cases;
 mod tiling_cases;

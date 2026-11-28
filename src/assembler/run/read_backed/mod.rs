@@ -21,32 +21,38 @@ pub(super) fn write(
     reads: &Reads,
     anchor: usize,
 ) -> io::Result<usize> {
-    if contigs.is_empty() {
-        return output::write(path, &[]).map(|()| 0);
-    }
-    let hits = index::build(contigs);
-    let statistics = scoring::count(contigs, reads, &hits);
-    let base = ranking::best(&contigs[..anchor.min(contigs.len())], &statistics);
-    let chosen = ranking::monotone_best(contigs, base, reads);
-    eprintln!("IVANKA_MONOTONE_CHOICE base=[{}] chosen=[{}]", base, chosen);
-    let repaired = circle::repair(&contigs[chosen], &statistics.depth[chosen], reads);
-    let (sequence, depth): (&[u8], &[u32]) = match &repaired {
-        Some((seq, depths)) => (seq, depths),
-        None => (&contigs[chosen], &statistics.depth[chosen]),
-    };
-    let header = format!(">ivanka_{} len={}", chosen + 1, sequence.len());
-    if repaired.is_some() {
-        eprintln!("IVANKA_READ_BACKED_REOPENED_CYCLE len={}", sequence.len());
-    }
-    let (start, end) = island::bounds(sequence, depth);
-    let clipped = &sequence[start..end];
-    let observed = &depth[start..end.saturating_sub(K - 1).max(start)];
-    let selected = tiling::partition(&header, clipped, observed);
-    eprintln!(
-        "IVANKA_READ_BACKED_SELECTION native {} selected [{}] covered_31mers [{}] supporting_pairs [{}] read_support_products [{}]",
-        contigs.len(), chosen, statistics.coverage[chosen], statistics.pairs[chosen],
-        statistics.coverage[chosen] * statistics.pairs[chosen]
-    );
-    output::write(path, &selected)?;
+    let selected = entries(contigs, reads, anchor);
+    output::emit(path, &selected)?;
     Ok(selected.len())
+}
+
+/// The base anchor is scored and clipped in the exact base contig set; additive
+/// paths are rendered afterwards as separate entries. A shared 31-mer pushed
+/// past the placement cap, or an added read pair, can therefore never re-score
+/// or re-clip the anchor and drop read-supported bases from the final FASTA.
+fn entries(contigs: &[Vec<u8>], reads: &Reads, anchor: usize) -> Vec<Entry> {
+    if contigs.is_empty() {
+        return Vec::new();
+    }
+    let anchor = anchor.min(contigs.len());
+    let base = &contigs[..anchor];
+    let hits = index::build(base);
+    let stats = scoring::count(base, reads, &hits);
+    let chosen = ranking::best(base, &stats);
+    let header = format!(">ivanka_{}", chosen + 1);
+    let mut selected = output::render(&base[chosen], &stats.depth[chosen], reads, &header);
+    let prior = ranking::monotone_best(contigs, chosen, reads);
+    eprintln!(
+        "IVANKA_READ_BACKED_SELECTION native {} selected [{}] covered_31mers [{}] supporting_pairs [{}] read_support_products [{}] IVANKA_FINAL_MONOTONE prior_winner=[{}]",
+        base.len(), chosen, stats.coverage[chosen], stats.pairs[chosen],
+        stats.coverage[chosen] * stats.pairs[chosen], prior
+    );
+    for (offset, seq) in contigs[anchor..].iter().enumerate() {
+        let group = std::slice::from_ref(seq);
+        let extra_hits = index::build(group);
+        let extra = scoring::count(group, reads, &extra_hits);
+        let header = format!(">ivanka_private_{}", offset + 1);
+        selected.extend(output::render(seq, &extra.depth[0], reads, &header));
+    }
+    selected
 }
