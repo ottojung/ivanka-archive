@@ -6,8 +6,9 @@ Reviewed PR608 source: `ottojung/ivanka` branch
 
 Prospective cutover branch (this tree, on EXACT live control base
 `b8720600c9f10e71472b2b55210badeabc257a81`):
-`agent/1g3L8XZ2-px-image-cutover-20261128` @
-`5fcab1f844ec9de271536e96bacbb82c3dbfd9b2`.
+`agent/1g3L8XZ2-px-image-cutover-20261128`. The authoritative immutable source
+identity is the exact file-hash table below, not a mutable branch head; confirm
+the current reviewed head with `git ls-remote` at cutover time.
 
 Live control at preflight: `/workspace/ivanka-px-control-cutover` HEAD
 `b8720600c9f10e71472b2b55210badeabc257a81`. No live file was changed.
@@ -24,7 +25,16 @@ Other pins carried in the prospective `px_guard_source.py`:
 `CONTROL_IDENTITY_SHA256 = 115bc8b6...`; canonicalized
 `CONTROL_GUARD_SOURCE_SHA256 = a9528e4f3275f1b03d5cbf7d62de061d4fb5f70e928d03c87438c9ade4c1458a`.
 `px_image_cutover_preflight.py` sha256
-`f13ef0ef4b2f6be9e09054ac20605fe7fad82fda482475376e28a6c2f77c7dbd`.
+`26333f96031512a9ab922e81aafaefd8267d4521dcbe3a5feb0c06fbd5de933b`.
+
+The preflight fails closed automatically unless the live control still has base
+HEAD and exact base bytes (`aafaa2f1...`, `8891c652...`, `073760e5...`), the
+prospective `px_execution.py` matches the prospective identity manifest, the
+declared identity and canonicalized guard-source pins agree, the pinned
+`storage.conf` is exactly `driver=overlay`,
+`graphroot=/workspace/ivanka-exploratory-podman-20261121/store`,
+`runroot=/workspace/ivanka-exploratory-podman-20261121/run`, and all nine
+images resolve uniquely.
 
 ## Preflight (already run read-only, exit 0)
 `PYTHONPATH=benchmarks python3 -m assembler_bench.px_image_cutover_preflight`

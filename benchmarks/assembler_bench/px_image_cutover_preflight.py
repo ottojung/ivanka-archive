@@ -5,6 +5,7 @@ supervisor. It checks that the live control still matches the reviewed base,
 that this prospective tree carries the exact reviewed replacement bytes, and
 that all nine live pilot image identities resolve in the pinned Podman store.
 """
+import configparser
 import hashlib
 import json
 from pathlib import Path
@@ -23,6 +24,13 @@ IDENTITY = "benchmarks/assembler_bench/px_control_identity.json"
 GUARD_SOURCE = "benchmarks/assembler_bench/px_guard_source.py"
 NINE = ("skesa", "idba-ud", "minia", "ray", "tadpole", "soapdenovo2",
         "fermi-lite", "penguin", "unicycler")
+BASE_HEAD = "b8720600c9f10e71472b2b55210badeabc257a81"
+OLD_EXECUTION = "aafaa2f1f68709d83226f5f0f9c02c36e13e038938289917e62925ff25c54d58"
+OLD_IDENTITY = "8891c6520f9aaa652ce0f9bde800513333ebdc0f57f4986777ad9fc4189d0286"
+OLD_GUARD_SOURCE = (
+    "073760e54137acd6cbbe913c4a6cfa8ad2c59d12285ca9380023a7deec670d69")
+EXPECTED_GRAPHROOT = "/workspace/ivanka-exploratory-podman-20261121/store"
+EXPECTED_RUNROOT = "/workspace/ivanka-exploratory-podman-20261121/run"
 
 
 def digest(path):
@@ -41,7 +49,21 @@ def check():
     report = {"schema": "ivanka.px.image-cutover-preflight.v1"}
     report["live_control_head"] = live_control_head()
     report["live_control_execution_sha256"] = digest(LIVE_CONTROL / EXECUTION)
-    report["prospective_execution_sha256"] = digest(ROOT / EXECUTION)
+    report["base_execution_sha256"] = OLD_EXECUTION
+    report["live_control_identity_sha256"] = digest(LIVE_CONTROL / IDENTITY)
+    report["base_identity_sha256"] = OLD_IDENTITY
+    report["live_control_guard_source_sha256"] = digest(
+        LIVE_CONTROL / GUARD_SOURCE)
+    report["base_guard_source_sha256"] = OLD_GUARD_SOURCE
+    prospective_execution = digest(ROOT / EXECUTION)
+    report["prospective_execution_sha256"] = prospective_execution
+    identity = json.loads((ROOT / IDENTITY).read_text())
+    report["manifest_execution_sha256"] = identity["sources"][EXECUTION]
+    conf = configparser.ConfigParser()
+    if not conf.read(LIVE_REGISTRY.parent / "storage.conf"):
+        raise ValueError("pinned Podman storage config unreadable")
+    section = {key: value.strip("\"'") for key, value in conf["storage"].items()}
+    report["storage"] = section
     report["prospective_identity_sha256"] = digest(ROOT / IDENTITY)
     report["declared_identity_sha256"] = px_guard_source.CONTROL_IDENTITY_SHA256
     guard = (ROOT / GUARD_SOURCE).read_text()
@@ -56,22 +78,29 @@ def check():
     report["image_agent"] = px_supervisor.IMAGE_AGENT
     active = json.loads(LIVE_REGISTRY.read_text())
     staged = json.loads(STAGED_REGISTRY.read_text())
-    conf = LIVE_REGISTRY.parent / "storage.conf"
+    storage_conf_path = LIVE_REGISTRY.parent / "storage.conf"
     images = {}
     for tool in NINE:
         data = staged if tool == "unicycler" else active
         item = next(x for x in data["candidates"] if x["id"] == tool)
         value = item["image_sha256"]
         images[tool] = {"bound": value,
-                        "local_id": resolve_image_id(value, storage_conf=conf)}
+                        "local_id": resolve_image_id(
+                            value, storage_conf=storage_conf_path)}
     report["images"] = images
     report["ok"] = (
-        report["live_control_head"] == (
-            "b8720600c9f10e71472b2b55210badeabc257a81")
+        report["live_control_head"] == BASE_HEAD
+        and report["live_control_execution_sha256"] == OLD_EXECUTION
+        and report["live_control_identity_sha256"] == OLD_IDENTITY
+        and report["live_control_guard_source_sha256"] == OLD_GUARD_SOURCE
+        and prospective_execution == report["manifest_execution_sha256"]
         and report["prospective_identity_sha256"]
         == report["declared_identity_sha256"]
         and report["guard_source_canonical_sha256"]
         == report["declared_guard_source_sha256"]
+        and section.get("driver") == "overlay"
+        and section.get("graphroot") == EXPECTED_GRAPHROOT
+        and section.get("runroot") == EXPECTED_RUNROOT
         and len(images) == 9)
     return report
 
