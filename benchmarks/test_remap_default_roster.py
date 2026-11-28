@@ -12,6 +12,7 @@ from assembler_bench.current_inputs import PANEL, PHYSICAL_MANIFEST
 from assembler_bench.current_validation_v2 import V6_COHORT_SHA
 from assembler_bench.remap_runner import (IMAGE_ID, INVOCATION_SHA256,
                                           METHOD_KIND, SOURCE_COMMIT)
+from assembler_bench.px_timing_semantics import METHOD_VERSION
 
 
 def make_public_report():
@@ -194,6 +195,50 @@ def _monotone_run(remap_status, score=None, receipt=True):
         ],
         "samples": [sample],
     }
+
+
+class RecoveryEvidenceTests(unittest.TestCase):
+    def test_regeneration_preserves_recovered_case_evidence(self):
+        """Operator's R001 recovery case must survive a publisher re-run."""
+        report = make_public_report()
+        report["runs"][0]["cohort"] = "real"
+        evidence = make_evidence()
+        case = {
+            "canonical_alias": "R001", "cohort": "real",
+            "canonical_manifest_sha256": PHYSICAL_MANIFEST,
+            "paired_input_sha256": "1" * 64,
+            "input_sha256": {"R1": "2" * 64, "R2": "3" * 64},
+            "reference_panel_sha256": PANEL,
+            "binding_receipts": 3, "launcher_seconds": None,
+            "score": 1005.0, "score_origin": "micall_final_max_reference_panel_v1",
+            "outcome": "success",
+            "runtime_seconds": 599.944011035,
+            "timing_origin": "micall_in_container_monotonic_v1",
+            "timing_method_version": METHOD_VERSION,
+            "timer_source_sha256": "c5baab15b8c54f27b5cfbaf459f8647707e1e9618577b803ee3440e3e661eb4e",
+            "timing_file_sha256": "4" * 64,
+            "recovery_record_sha256": "5" * 64,
+            "original_receipt_sha256": "6" * 64,
+            "timing_json_sha256": "7" * 64,
+            "execution_json_sha256": "8" * 64,
+        }
+        evidence["assemblers"].append({
+            "id": remap.TOOL_ID, "name": remap.LABEL, "status": "measured",
+            "provenance": {}, "cases": [case]})
+        evidence["cohorts"]["real"]["assemblers"].append(remap.TOOL_ID)
+        merged, joined = public_view.merge_evidence(report, evidence)
+        sample = merged["runs"][0]["samples"][0]
+        self.assertEqual(sample["score"][remap.TOOL_ID], 1005.0)
+        self.assertEqual(sample["seconds"][remap.TOOL_ID], 599.944011035)
+        kept = sample["measurement_evidence"][remap.TOOL_ID]
+        for key in ("recovery_record_sha256", "original_receipt_sha256",
+                    "timing_json_sha256", "execution_json_sha256",
+                    "runtime_seconds", "timing_file_sha256"):
+            self.assertEqual(kept[key], case[key], key)
+        # A second regeneration must be idempotent and keep the same proof.
+        again, joined2 = public_view.merge_evidence(merged, evidence)
+        self.assertEqual(again, merged)
+        self.assertEqual(joined2, [])
 
 
 class GenerationProofTests(unittest.TestCase):
