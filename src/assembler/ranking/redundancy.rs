@@ -1,4 +1,27 @@
 use super::{canonical_kmer, rolling_canonical_kmers, supported_snv_alternative, HashSet};
+
+/// A candidate carrying this many independently observed 31-mers that no
+/// retained contig already represents is a distinct evidence path, even when
+/// its total k-mer overlap with the retained set exceeds the usual threshold.
+/// The floor is deliberately absolute: a single-base SNV alternative has far
+/// fewer exclusive windows and stays in the separate unphased audit.
+pub(super) const EXCLUSIVE_EVIDENCE_FLOOR: usize = 128;
+pub(super) const MIN_EXCLUSIVE_SUPPORT: u32 = 3;
+
+/// Count canonical 31-mers absent from every retained contig that are also
+/// independently sampled in the original reads. No truth, reference, family
+/// label, score or panel enters this calculation.
+pub(super) fn exclusive_support(
+    seq: &[u8],
+    represented: &HashSet<u64>,
+    sampled: &super::HashMap<u64, u32>,
+) -> usize {
+    rolling_canonical_kmers(seq)
+        .filter(|k| !represented.contains(k))
+        .filter(|k| sampled.get(k).is_some_and(|&v| v >= MIN_EXCLUSIVE_SUPPORT))
+        .count()
+}
+
 pub(super) fn overlap(
     seq: &[u8],
     represented: &HashSet<u64>,

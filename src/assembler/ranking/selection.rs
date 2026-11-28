@@ -36,7 +36,16 @@ pub(crate) fn select_supported_contigs_with_kmers(
             &retained_support,
             sampled,
         );
-        if !is_seed && valid > 0 && (shared * 20 >= valid * 19 || short_shadow) {
+        let redundant = !is_seed && valid > 0 && (shared * 20 >= valid * 19 || short_shadow);
+        // A high overlap fraction alone is not enough to discard a haplotype
+        // path: keep it when it carries a substantial set of read-supported
+        // 31-mers that no retained contig already represents.
+        let exclusive = if redundant {
+            redundancy::exclusive_support(&seq, &represented, sampled)
+        } else {
+            0
+        };
+        if redundant && exclusive < redundancy::EXCLUSIVE_EVIDENCE_FLOOR {
             super::report::duplicate(snv, seq, support, &mut variants, &mut duplicates);
             continue;
         }
