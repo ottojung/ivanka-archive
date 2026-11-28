@@ -1,36 +1,4 @@
 use super::{canonical_kmer, rolling_canonical_kmers, supported_snv_alternative, HashSet};
-
-/// A candidate carrying this many DISTINCT canonical 31-mers that no retained
-/// contig already represents has evidence of distinct loci, even when its
-/// total k-mer overlap exceeds the usual threshold. This is evidence of loci,
-/// not proof of a phased molecule: phasing stays with the separate read-backed
-/// path and its veto. Repeated copies of one word count only once.
-pub(super) const EXCLUSIVE_EVIDENCE_FLOOR: usize = 128;
-pub(super) const MIN_EXCLUSIVE_SUPPORT: u32 = 3;
-
-/// Count DISTINCT canonical keys absent from every retained contig that are
-/// independently sampled in the original reads. No truth, reference, family
-/// label, score, panel or phase claim enters this calculation.
-pub(super) fn exclusive_support(
-    seq: &[u8],
-    represented: &HashSet<u64>,
-    sampled: &super::HashMap<u64, u32>,
-) -> usize {
-    let mut unique = HashSet::new();
-    for key in rolling_canonical_kmers(seq) {
-        if represented.contains(&key) {
-            continue;
-        }
-        if sampled
-            .get(&key)
-            .is_some_and(|&v| v >= MIN_EXCLUSIVE_SUPPORT)
-        {
-            unique.insert(key);
-        }
-    }
-    unique.len()
-}
-
 pub(super) fn overlap(
     seq: &[u8],
     represented: &HashSet<u64>,

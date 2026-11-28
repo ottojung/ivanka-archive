@@ -5,3 +5,6 @@ mod alternatives;
 mod cap;
 mod coverage;
 mod exclusive_evidence;
+mod exclusive_fixtures;
+mod exclusive_negative;
+mod exclusive_phase;

@@ -36,19 +36,14 @@ pub(crate) fn select_supported_contigs_with_kmers(
             &retained_support,
             sampled,
         );
-        // Short fragments shadowed by a much longer supported contig keep the
-        // original strict rule; they can divert MiCall remapping and are not
-        // independent loci. Only the equal-length high-overlap rule admits the
-        // distinct-key evidence floor.
-        let high_overlap = !is_seed && valid > 0 && shared * 20 >= valid * 19;
-        let exclusive = if high_overlap {
-            redundancy::exclusive_support(&seq, &represented, sampled)
+        // Distinct read-supported keys can keep an equal-length path that
+        // would otherwise be lost to the overlap rule; no phase is claimed.
+        let exclusive = if !is_seed && valid > 0 && shared * 20 >= valid * 19 {
+            super::exclusive::exclusive_support(&seq, &represented, sampled)
         } else {
             0
         };
-        if (high_overlap && exclusive < redundancy::EXCLUSIVE_EVIDENCE_FLOOR)
-            || (!is_seed && valid > 0 && short_shadow)
-        {
+        if super::exclusive::withhold(is_seed, valid, shared, short_shadow, exclusive) {
             super::report::duplicate(snv, seq, support, &mut variants, &mut duplicates);
             continue;
         }
