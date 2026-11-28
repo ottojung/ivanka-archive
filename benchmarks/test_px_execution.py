@@ -234,6 +234,45 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn(local_id, argv)
         self.assertNotIn(manifest, " ".join(argv))
 
+    def test_supervise_cli_wires_full_registry_into_baseline_and_resolver(self):
+        manifest, local_id = "c" * 64, "d" * 64
+        (self.root / "storage.conf").write_text("[storage]\n")
+        data = {"policy": {"dedicated_podman_storage_conf":
+                           str(self.root / "storage.conf")}}
+        captured = {}
+
+        class FakeSupervisor:
+            def __init__(self, *args, **kwargs):
+                captured["runner"] = args[4]
+
+            def start(self, armed=False):
+                return {"completed": [], "armed": armed}
+
+        argv = ["px_execution", "--registry", str(REGISTRY), "--root",
+                str(self.root), "--supervise", "--armed"]
+        with (patch.object(exe.exploratory_policy, "checked", return_value=data),
+              patch.object(exe.exploratory_policy, "eligible", return_value=True),
+              patch.object(exe.sup, "verify_handoff", return_value=True),
+              patch.object(exe, "checked_baseline", return_value=Path("base")),
+              patch.object(exe, "load_cohort", return_value=object()),
+              patch.object(exe.sup, "BackgroundSupervisor", FakeSupervisor),
+              patch.object(exe, "_pinned_image_inventory", return_value=[
+                  (local_id, frozenset({"localhost/unicycler@sha256:" + manifest}))]),
+              patch.object(sys, "argv", argv)):
+            exe.main()
+            runner = captured["runner"]
+            self.assertIsInstance(runner, exe.SupervisedRunner)
+            self.assertIsNotNone(runner.image_resolver)
+            self.assertEqual(runner.image_resolver(manifest), local_id)
+
+    def test_multiple_tags_of_one_image_id_are_not_ambiguous(self):
+        manifest, local_id = "c" * 64, "d" * 64
+        inventory = [(local_id, frozenset({
+            "localhost/unicycler@sha256:" + manifest,
+            "localhost/unicycler-alt@sha256:" + manifest}))]
+        self.assertEqual(exe.resolve_image_id(manifest, inventory=inventory),
+                         local_id)
+
     def test_unbound_or_ambiguous_image_identity_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "not uniquely bound"):
             exe.resolve_image_id("e" * 64, inventory=[("f" * 64, frozenset())])

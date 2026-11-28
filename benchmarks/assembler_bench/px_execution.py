@@ -126,9 +126,10 @@ def resolve_image_id(image, *, inventory=None, storage_conf=None):
         inventory = _pinned_image_inventory(storage_conf)
     manifest = "sha256:" + image
     by_id = [image_id for image_id, _ in inventory if image_id == image]
-    by_digest = [image_id for image_id, digests in inventory
-                 if any(value == manifest or value.endswith("@" + manifest)
-                        for value in digests)]
+    by_digest = list(dict.fromkeys(
+        image_id for image_id, digests in inventory
+        if any(value == manifest or value.endswith("@" + manifest)
+               for value in digests)))
     if by_id:
         if by_digest and set(by_id) != set(by_digest):
             raise ValueError("image identity is ambiguous in pinned store")
@@ -569,11 +570,11 @@ def main():
         return
     # BackgroundSupervisor.start is the authoritative fresh plan/handoff
     # check. Hashing the entire cohort here as well adds no new protection.
-    policy = exploratory_policy.checked(args.registry)["policy"]
-    baseline = checked_baseline(args.root, policy)
+    data = exploratory_policy.checked(args.registry)
+    baseline = checked_baseline(args.root, data)
     if baseline is None:
         raise ValueError("missing or changed PX storage baseline")
-    storage_conf = Path(policy["dedicated_podman_storage_conf"])
+    storage_conf = Path(data["policy"]["dedicated_podman_storage_conf"])
 
     def bind_image(value):
         return resolve_image_id(value, storage_conf=storage_conf)
