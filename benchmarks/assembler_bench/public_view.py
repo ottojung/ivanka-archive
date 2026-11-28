@@ -302,6 +302,17 @@ def _join_scores(run, assemblers, joined):
                         timing.LAUNCHER_KEY, *timing.PROOF_KEYS):
                 if key in case:
                     evidence_row[key] = case[key]
+            # A recovered diagnostic measurement is ordinary case evidence:
+            # keep every immutable digest and recovery annotation through
+            # regeneration rather than silently dropping fields the public
+            # validator cannot see in the original case list.
+            for key, value in case.items():
+                if (key.endswith("_sha256") or key.endswith("_sha")
+                        or key in ("peak_ram_observed_mib", "recovered_score",
+                                   "recovered_seconds", "no_rerun",
+                                   "scoring_method", "best_reference",
+                                   "synthetic_abundant_truth_count")):
+                    evidence_row[key] = value
 
 
 def merge_evidence(report, evidence):
