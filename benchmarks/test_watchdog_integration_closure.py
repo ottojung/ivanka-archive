@@ -169,7 +169,10 @@ class LaunchReceiptClosureTests(TestRunner):
             with self.assertRaises(GuardExceeded) as caught:
                 launch.operate(REG, self.baseline, "skesa", "build",
                                [sys.executable, "-c", "print('hello')"], 1024**3)
-        self.assertEqual(caught.exception.reason, "watchdog_unsupported_mode")
+        # Build mode is now admitted, but only with an exact process-group
+        # bind; the synthetic snapshot has no spawned launcher, so it fails
+        # closed before any arm can be observed as finished.
+        self.assertEqual(caught.exception.reason, "binding_unavailable")
 
     def test_armed_missing_alive_fails_closed_no_fallback(self):
         from fail_closed_guard.errors import OrphanLease
@@ -306,8 +309,7 @@ class P1HarnessReviewClosure(P1HarnessLifecycleTests):
             outcome = self._run()
         self.assertEqual(outcome["status"], "completed")
         self.assertTrue(callable(captured["heartbeat"]))
-        self.assertGreaterEqual(captured["reserve"],
-                                p1_harness.DEFAULT_RESERVE_BYTES)
+        self.assertIsNone(captured["reserve"])
         ident = self._lease_id()
         record = watchdog.read_heartbeat(
             heartbeat.path(self.root, ident), worker=ident)

@@ -522,10 +522,11 @@ class CopyOverlayTests(unittest.TestCase):
                          NEW_ID)
         self.assertEqual(self.removed, [NEW_ID])
 
-    def test_supported_mode_contract_still_refuses_generic_build(self):
+    def test_supported_mode_contract_accepts_group_bound_builds(self):
         watchdog_contract.require_supported_mode("copy_overlay")
+        watchdog_contract.require_supported_mode("build")
         with self.assertRaises(GuardExceeded):
-            watchdog_contract.require_supported_mode("build")
+            watchdog_contract.require_supported_mode("unknown")
         with self.assertRaises(OrphanLease):
             lease.require_clear(self.root, self.env,
                                 watchdog_path=self.root / "absent",

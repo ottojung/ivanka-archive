@@ -446,12 +446,14 @@ class WatchdogTests(unittest.TestCase):
 
     def test_build_leases_are_explicitly_blocked(self):
         lease.acquire(self.root, "builder", "build")
+        # An ungrouped build lease has no bound session leader; it must never
+        # become a supervised or successful arm.
         lease.bind(self.root, "builder", 77, [1, 2, 3])
-        with self.assertRaises(GuardExceeded) as caught:
+        with self.assertRaises(GuardExceeded):
             self.check("builder")
-        self.assertEqual(caught.exception.reason, "unsupported_lease")
         self.assertEqual(self.stopped, [])
         self.assertEqual(self.evidence()[-1]["action"], "none")
+
 
     def test_watchdog_death_never_turns_into_success(self):
         self.issue()

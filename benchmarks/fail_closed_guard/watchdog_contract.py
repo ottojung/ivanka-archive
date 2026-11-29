@@ -17,9 +17,10 @@ from pathlib import Path
 from . import heartbeat, lease, watchdog
 from .errors import GuardExceeded
 
-# COPY-only overlay builds are supervised by the same watchdog through their
-# exact session-leader process group; arbitrary "build" mode stays refused.
-SUPPORTED_MODES = ("pilot", "copy_overlay")
+# Pilot arms bind an exact CID. COPY-only and generic builds bind the exact
+# session-leader process group before spawn and are supervised by the same
+# watchdog; arbitrary/unbound modes stay refused.
+SUPPORTED_MODES = ("pilot", "copy_overlay", "build")
 
 
 def is_bound(path, graphroot):
@@ -97,7 +98,12 @@ def durable_deadline(root, ident, wall_seconds):
 
 
 def require_supported_mode(mode):
-    """Fail closed for modes the independent watchdog cannot supervise."""
+    """Fail closed for modes the independent watchdog cannot supervise.
+
+    ``build`` is admitted only because ``launch.operate`` binds the launcher
+    to its exact process group before the operator can release the arm; an
+    unbound generic build lease still fails closed in watchdog.bound_from_lease.
+    """
     if mode not in SUPPORTED_MODES:
         raise GuardExceeded("watchdog_unsupported_mode")
 
