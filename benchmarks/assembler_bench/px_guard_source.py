@@ -34,17 +34,17 @@ COMMIT = re.compile(r"^[a-f0-9]{40}$")
 CONTROL_ROOT = Path("/workspace/ivanka-px-control-cutover")
 CONTROL_IDENTITY_NAME = "px_control_identity.json"
 CONTROL_IDENTITY_SCHEMA = "ivanka.px.control-source-identity.v1"
-CONTROL_IDENTITY_SHA256 = "c8521b1923140d64d07e2f21b6d3aedeb01f7051237eb2ee022dad320ae96dea"
+CONTROL_IDENTITY_SHA256 = "aaa50aaee669d0cee6ca12586428a617230b702e12bc39b3f03bf73f4dd2f456"
 CONTROL_RETRY_SOURCE = "benchmarks/assembler_bench/px_retry_authorization.py"
 CONTROL_RETRY_SHA256 = "0ba6009b3bb63411e92b159d54e7cb7e62bef9fb7d0cc31113b5320792acb3e6"
-CONTROL_GUARD_SOURCE_SHA256 = "849e2ad902995b2a30a8d13cd75856d69555e2e94ed190df0caacdd3270dcc36"
+CONTROL_GUARD_SOURCE_SHA256 = "7cd4cefd8d76cbac35cc6f8dd65c62aad9ec927525152fc7b420c4fc0a3d5c5d"
 
 # Immutable guard deployment checkout (reviewed PR535 merge). Preserve .git.
-DEPLOYED_ROOT = Path("/workspace/ivanka-guard-pr535-staged-20261127")
-DEPLOYED_HEAD = "678ee5c5b9f4898041346ff51250ada7d73917d0"
+DEPLOYED_ROOT = Path("/workspace/ivanka-guard-intent018-lint-20261129")
+DEPLOYED_HEAD = "405543b25b1a7893383ff4597873383db7ad853e"
 IDENTITY_NAME = "px_guard_identity.json"
 IDENTITY_SCHEMA = "ivanka.px.guard-source-identity.v1"
-IDENTITY_SHA256 = "8d53ab7548d7695d9082cefa1d3784c17dc6160b39df7904266fa35511eb2782"
+IDENTITY_SHA256 = "98b498b8d305d70e38c947c459593ce1e7bc3fd22bcb3f1a907f06fed3fed6d2"
 
 # Origin of the constant-time shared disk reserve (PR #510). Retained evidence.
 RESERVE_COMMIT = "af1f10d19143fa7a00134a01b56a858ef8a09647"
@@ -81,7 +81,7 @@ NATURAL_EXIT = (
 # the reviewed manifest; module bytes are checked in every deployment form.
 EXPECTED = {
     RESERVE_SOURCE:
-        "bffdc90b703475aeb68f31c2df4334cb36a8912ebaba806cd7baee4d2bc18943",
+        "01e3b6f850bcfc844b9700c1f078cef236041a7a697fd69d9a665aa85269b042",
     "benchmarks/memory_guard/proc.py":
         "086ce9aca6d73703216e841d8e9b580cab6678e743f868d6e133a50ba0d69e72",
     "benchmarks/memory_guard/guard.py":
@@ -91,7 +91,7 @@ EXPECTED = {
     "benchmarks/fail_closed_guard/proc.py":
         "4abd96725b80b6e24e990940a84cfdcbd267de131b7bb7eeac080d16f743ea07",
     "benchmarks/fail_closed_guard/watchdog.py":
-        "d434154db326f120d9a441ba6cf9f4df85eb34d28f80bb578cc50f923bfdbe10",
+        "62ca886b02ffee1a947257a8cd3f4769b2949a58d1ba6884312dd898e8f16dc0",
     "benchmarks/fail_closed_guard/watchdog_contract.py":
         "70f79793c90269b011c70d598a141606279a07768cbd2eb8e5fa522d9a22b4ea",
     "benchmarks/fail_closed_guard/binding.py":
@@ -101,19 +101,19 @@ EXPECTED = {
     "benchmarks/fail_closed_guard/startup.py":
         "80b07ce334fa99691ed0a89baf9aa803d4e67631be72c022188963f094ae7b6d",
     "benchmarks/fail_closed_guard/watchdog_cli.py":
-        "e00b83adfbf8356f2f92ce92ecd2226854a182d21a21e24ca87d35ed205b5369",
+        "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d",
     "benchmarks/fail_closed_guard/natural_exit.py":
         "f7f6028273a5d7775b8d4ca6139e9659ca475a0aa36a3d12b1a736e429202cd6",
     "benchmarks/fail_closed_guard/watch.py":
-        "07356fc4b29e1e6bc5b11659048bc5437a70037a29dde197dd795540fd66da96",
+        "9b9c837c508bc2f71416455419af00f7ca542e65f08f364483ba9b55f3a7585e",
     "benchmarks/assembler_bench/exploratory_runtime/monitor.py":
-        "b0bbefa221ff092acf33021b0203f2b07a912c250fc0893e8fdd59dad642293c",
+        "482310b98aaeace5d7cdc60b4be51cbf8ca6365787fb55ac2196af375bbd8734",
     "benchmarks/fail_closed_guard/build.py":
         "c7dfaeb37b2c3c3c80b642d0e1482bebef73ad014acae00db4a5c23c532557ae",
     "benchmarks/fail_closed_guard/tree.py":
         "ca20565b4c82ed13e22730b7d4716b1667419c26c981732e155dda2590b77c7d",
     "benchmarks/fail_closed_guard/copy_overlay.py":
-        "f59049e5c0a8dd3e042bd723ffbeb3caaba2af386b7158016bf160824300da31",
+        "4be078a0f7506f0c3d9a3293550cfbc79ba2cfe814d3c2f84c51844144be2e8e",
     "benchmarks/fail_closed_guard/copy_overlay_helper.py":
         "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5",
     "benchmarks/fail_closed_guard/lease.py":

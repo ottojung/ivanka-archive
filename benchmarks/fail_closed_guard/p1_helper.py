@@ -1,12 +1,13 @@
 """Prospective P1 watchdog helper. NOT wired into the live controller.
 
 Thin adapter over the shared fail_closed_guard: exact-CID binding, bound whole
-container-tree RSS, fail-closed disk reserve, and CID-only teardown proof. No
-hard-cap claim is made; ``kernel_enforcement`` is always false.
+container-tree RSS, and CID-only teardown proof. Available-space admission is
+removed by Founder Intent 018. No hard-cap claim is made; ``kernel_enforcement``
+is always false.
 """
 import time
 
-from . import binding, disk, natural_exit, proc, teardown, watch
+from . import binding, natural_exit, proc, teardown, watch
 from .errors import GuardExceeded
 
 
@@ -32,8 +33,8 @@ def observe(bound, snapshot=None):
 
 
 def check_reserve(path, reserve_bytes, *, usage=None):
-    """Independently fail closed on disk reserve shortfall / unreadable disk."""
-    return disk.check_reserve(path, reserve_bytes, usage=usage)
+    """Compatibility no-op: free-space admission removed (Intent 018)."""
+    return None
 
 
 def watch_p1(bound, *, limit, wall_seconds, running, measure, env,
@@ -75,8 +76,7 @@ def watch_p1(bound, *, limit, wall_seconds, running, measure, env,
                            else (snapshot if snapshot is not None
                                  else proc.snapshot()))),
         measure=measure, stop=(lambda cid: teardown.stop_cid(env, cid)),
-        disk_path=disk_path, disk_reserve_bytes=disk_reserve_bytes,
-        disk_usage=disk_usage, strict_proof=strict_proof, interval=interval,
+        strict_proof=strict_proof, interval=interval,
         **kwargs)
 
 

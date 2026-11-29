@@ -96,8 +96,8 @@ class TestExplorerRegistry(unittest.TestCase):
     def test_current_registry_has_no_incremental_ceiling(self):
         self.assertNotIn("total_incremental_storage_bytes",
                          self.current["policy"])
-        self.assertEqual(self.current["policy"]["min_workspace_free_bytes"],
-                         32 * 1024**3)
+        self.assertEqual(self.current["policy"]["max_container_wall_seconds"],
+                         2400)
 
     def test_reject_unpinned_execution_or_unsafe_limits(self):
         self.mutate(PATH, lambda d: d["candidates"][0].update(status="pilot"))
@@ -115,7 +115,6 @@ class TestExplorerRegistry(unittest.TestCase):
         # the manifest pin's SHA64 form; the exact digest is fixed by the
         # assertion above, so a different pinned value cannot pass silently.
         policy = self.current["policy"]
-        self.assertEqual(policy["min_workspace_free_bytes"], 32 * 1024**3)
         self.assertEqual(policy["max_container_wall_seconds"], 2400)
         self.assertEqual(policy["max_sampled_process_tree_rss_bytes"],
                          4_000_000_000)
@@ -123,7 +122,6 @@ class TestExplorerRegistry(unittest.TestCase):
                          "9db6e1b569b17aed8b7e96abea495b09374e609478834371e"
                          "2943b16df36884f")
         for field, weakened in (
-                ("min_workspace_free_bytes", 16 * 1024**3),
                 ("max_container_wall_seconds", 3000),
                 ("max_sampled_process_tree_rss_bytes", 5_000_000_000),
                 ("frozen_seven_manifest_sha256", "0" * 40)):

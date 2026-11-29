@@ -451,13 +451,9 @@ class CopyOverlayTests(unittest.TestCase):
                     absent=lambda pgid, table: watchdog.group_absent(
                         bound, table))
 
-    def test_deadline_disk_rss_and_inspect_deadline(self):
+    def test_deadline_rss_and_inspect_deadline(self):
         self.assertLess(watchdog.RSS_LIMIT, watchdog.RSS_UPPER_BOUND)
         self.ping()
-        with self.assertRaises(GuardExceeded) as caught:
-            self.run_build(usage=lambda path: Free(0), start_owned=False)
-        self.assertEqual(caught.exception.reason, "reserve_shortfall")
-        self.reset_lease()
         heavy = self.table()
         heavy[PID]["rss"] = 4_100_000_000
         with self.assertRaises(GuardExceeded) as caught:
@@ -477,6 +473,15 @@ class CopyOverlayTests(unittest.TestCase):
         receipt = next(self.root.glob("copy-*/result.json"))
         self.assertEqual(json.loads(receipt.read_text())["status"], "failed")
         self.assertEqual(self.evidence()[-1]["reason"], "wall_limit")
+
+    def test_disk_query_raises_yet_build_admission_works(self):
+        self.ping()
+
+        def exploding_usage(_path):
+            raise OSError("statvfs unavailable")
+
+        state = self.run_build(usage=exploding_usage)
+        self.assertEqual(state["status"], "completed")
 
     def test_nonzero_exit_and_watchdog_downgrade(self):
         self.ping()

@@ -617,10 +617,10 @@ def _plan_digest(plan):
 
 
 def admit_arm(registry, baseline, root, reserve_bytes):
-    """Reuse the PR411 admission guard; never invent a looser budget."""
+    """Validate arm admission; available-space gating removed (Intent 018)."""
     data = exploratory_policy.checked(registry)
-    if not MIN_RESERVE <= reserve_bytes <= MAX_RESERVE:
-        raise ValueError("PX arm reservation must be 1-4 GiB")
+    if isinstance(reserve_bytes, bool) or not isinstance(reserve_bytes, int) or reserve_bytes < 1:
+        raise ValueError("PX arm reservation must be a positive integer")
     return exploratory_space.admit_reserve(data, baseline, root,
                                    baseline["image_store"], baseline["workspace"],
                                    reserve_bytes)

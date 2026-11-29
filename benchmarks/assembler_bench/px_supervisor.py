@@ -156,9 +156,9 @@ class BackgroundSupervisor:
                 "remaining": len(pending) - len(completed)}
 
     def _dispatch_reserve(self, arm, attempt):
-        """Extra headroom for disk_stop retries; base reserve otherwise.
+        """Verify binding for a retry; the reservation itself never grows.
 
-        The larger reservation is checked again under the actual launcher lock
+        The same reservation is checked again under the actual launcher lock
         by passing it to the guarded runner/operate path before any child spawn.
         """
         prior = sched.verify_receipt(self.root, arm)
@@ -224,7 +224,7 @@ class BackgroundSupervisor:
                             dispatch_reserve)
             case = self.source.case(arm["cohort"], arm["alias"])
             if dispatch_reserve != self.reserve_bytes:
-                # Extra disk_stop headroom must be verified under the actual
+                # A changed reservation must be verified under the actual
                 # worker lock before claim/spawn; fail closed before consuming
                 # any one-shot authorization.
                 self._locked_admit(dispatch_reserve)

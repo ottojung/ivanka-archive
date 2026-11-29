@@ -66,14 +66,13 @@ def checked(path, *, provenance_root=None):
     policy = data["policy"]
     names = [item["id"] for item in candidates]
     # There is no project-specific incremental-storage ceiling in the PX
-    # contract. A legacy `total_incremental_storage_bytes` field in a
-    # historical registry is accepted and ignored: its bytes are never
-    # rewritten and no frozen policy is claimed to have changed.
+    # contract. Legacy `total_incremental_storage_bytes` and
+    # `min_workspace_free_bytes` registry fields are accepted and ignored:
+    # their bytes are never rewritten and available space never gates work.
     if (data["schema"] != "ivanka.exploratory.assemblers.v1"
             or data["qualifying"] is not False or len(names) != 10
             or set(names) != EXPERIMENTAL or len(set(names)) != len(names)
             or set(data["baseline_assemblers"]) != ORIGINAL
-            or policy["min_workspace_free_bytes"] != MIN_WORKSPACE_FREE_BYTES
             or policy["dedicated_image_store_root"] != "/workspace/ivanka-exploratory-podman-20261121"
             or policy["dedicated_podman_storage_conf"] != "/workspace/ivanka-exploratory-ten-20261121/storage.conf"
             or policy["max_concurrent_exploratory_workers"] != 1

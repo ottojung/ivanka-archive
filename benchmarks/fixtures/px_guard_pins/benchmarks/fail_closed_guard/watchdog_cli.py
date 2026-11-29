@@ -7,12 +7,6 @@ from . import watchdog
 from .errors import GuardExceeded
 
 
-def free_bytes(root):
-    """Unprivileged free bytes on the project store filesystem."""
-    stat = os.statvfs(str(root))
-    return stat.f_bavail * stat.f_frsize
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="project lease/evidence root")
@@ -20,9 +14,10 @@ def main(argv=None):
     parser.add_argument("--graphroot", required=True)
     parser.add_argument("--stop", default=None,
                         help="boundary request; never disables a live arm")
-    parser.add_argument("--min-free", type=int,
-                        default=watchdog.DEFAULT_MIN_FREE)
-    parser.add_argument("--reserve", type=int, default=watchdog.DEFAULT_RESERVE)
+    # Founder Intent 018: free-space admission/gating removed. Accepted and
+    # ignored so deployed wrappers do not fail on stale flags.
+    parser.add_argument("--min-free", type=int, default=None)
+    parser.add_argument("--reserve", type=int, default=None)
     parser.add_argument("--rss-limit", type=int, default=watchdog.RSS_LIMIT)
     parser.add_argument("--wall-seconds", type=int,
                         default=watchdog.DEFAULT_WALL_SECONDS)
@@ -38,10 +33,8 @@ def main(argv=None):
             args.root, storage_conf=args.storage_conf,
             graphroot=args.graphroot, env=os.environ.copy(),
             stop_path=args.stop, ticks=args.ticks, interval=args.interval,
-            min_free=args.min_free, reserve=args.reserve,
             rss_limit=args.rss_limit, wall_seconds=args.wall_seconds,
-            max_age=args.max_age,
-            measure=lambda: free_bytes(args.root))
+            max_age=args.max_age)
     except GuardExceeded as exc:
         print(json.dumps({"result": "fail_closed", "reason": exc.reason,
                           "evidence": getattr(exc, "evidence", None)},

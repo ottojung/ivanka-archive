@@ -1,4 +1,4 @@
-"""Continuous best-effort disk/RSS/time monitor; never a filesystem quota.
+"""Best-effort RSS/time monitor; never a filesystem-capacity guard.
 
 Pilots and builds use the shared fail-closed guard: identity-bound trees,
 null-preserving /proc snapshots, and exact-CID or exact-process-group
@@ -7,7 +7,6 @@ teardown. No bare-PID signalling. Kernel hard-cap is never claimed.
 import subprocess
 import time
 
-from assembler_bench.exploratory_space import admit_reserve
 from assembler_bench.px_ram_semantics import (
     COMPARABLE_METHOD, COMPARABLE_METHOD_VERSION, COMPARABLE_SCOPE,
     METHOD_KEY, SCOPE_KEY, VERSION_KEY, sampler_fields)
@@ -31,6 +30,11 @@ BOUND_ATTESTATION = {
     VERSION_KEY: COMPARABLE_METHOD_VERSION,
     SCOPE_KEY: COMPARABLE_SCOPE,
 }
+
+
+def _measured():
+    """Sampler readiness is proved by the bound identity/RSS observation."""
+    return True
 
 
 def attest(observation, *, method=None, version=None, scope=None):
@@ -57,47 +61,20 @@ def rss_group_bytes(pgid):
                if len(fields := line.split()) == 2 and int(fields[0]) == pgid)
 
 
-def _disk(config, margin, measure, retries=2):
-    """Meter disk conservatively; a transiently missing path is not zero bytes.
-
-    Overlay accounting can briefly lose a path while Podman rebuilds a layer.
-    Retry a bounded number of times, then fail closed. No missing observation
-    is ever replaced with an invented or zero-byte reading.
-    """
-    for attempt in range(retries + 1):
-        try:
-            space = measure(config["registry"], config["baseline"], config["root"],
-                            config["image_store"], config["workspace"], margin)
-            break
-        except FileNotFoundError as exc:
-            if attempt == retries:
-                raise GuardExceeded("measurement_unavailable") from exc
-        except GuardExceeded:
-            raise
-        except ValueError as exc:
-            if str(exc) == "exploration would breach the workspace reserve":
-                raise GuardExceeded("disk_limit") from exc
-            raise GuardExceeded("measurement_unavailable") from exc
-        except Exception as exc:
-            raise GuardExceeded("measurement_unavailable") from exc
-    return space
-
-
 def _bind_started(proc_handle, cidfile, env, *, start, wall_seconds, interval,
-                  clock, sleep, disk, snapshot):
+                  clock, sleep, snapshot):
     """Bind the issued CID inside the arm's total wall budget.
 
     Podman writes --cidfile asynchronously after spawn. Only a transient
     absence of that safe file is retried: launcher exit, a present but bad
     CID, lost init identity or an exhausted deadline are terminal. Every wait
-    pass still checks disk accounting and launcher liveness, so the startup
-    wait cannot hide a dead job or an admission breach.
+    pass still checks launcher liveness, so the startup wait cannot hide a
+    dead job.
     """
     while True:
         remaining = wall_seconds - (clock() - start)
         if remaining <= 0:
             raise GuardExceeded("binding_unavailable")
-        disk()
         try:
             cid = binding.read_cid(cidfile)
         except (GuardExceeded, OSError) as exc:
@@ -119,23 +96,24 @@ def _bind_started(proc_handle, cidfile, env, *, start, wall_seconds, interval,
 
 
 def watch_pilot(proc_handle, config, *, cidfile, env, interval=0.5,
-                margin=1024**3, clock=time.monotonic, sleep=time.sleep,
-                measure=admit_reserve, stop=None, snapshot=None, on_bind=None,
-                heartbeat=None):
-    """Identity-bound PX pilot guard, stopped only by exact CID."""
-    if interval <= 0 or interval > 1 or margin < 1024**3:
-        raise ValueError("unsafe polling interval or disk safety margin")
+                margin=1024**3, measure=None, clock=time.monotonic,
+                sleep=time.sleep, stop=None, snapshot=None,
+                on_bind=None, heartbeat=None):
+    """Identity-bound PX pilot guard, stopped only by exact CID.
+
+    ``margin`` and ``measure`` are accepted for legacy callers but never
+    consulted: capacity cannot gate an arm.
+    """
+    if interval <= 0 or interval > 1:
+        raise ValueError("unsafe polling interval")
     start = clock()
 
     def take():
         return proc.snapshot() if snapshot is None else snapshot()
 
-    def disk():
-        return _disk(config, margin, measure)
-
     bound = _bind_started(proc_handle, cidfile, env, start=start,
                           wall_seconds=config["wall_seconds"], interval=interval,
-                          clock=clock, sleep=sleep, disk=disk, snapshot=take)
+                          clock=clock, sleep=sleep, snapshot=take)
     if on_bind is not None:
         # The caller durably records the exact CID at this point, before the
         # launcher can be killed with an unowned container still alive.
@@ -164,17 +142,20 @@ def watch_pilot(proc_handle, config, *, cidfile, env, interval=0.5,
     return watch_bound(
         bound, limit=config["rss_bytes"], wall_seconds=config["wall_seconds"],
         running=(lambda: proc_handle.poll() is None), snapshot=take,
-        measure=disk, stop=terminate, clock=clock, sleep=sleep, interval=interval,
-        attestation=BOUND_ATTESTATION, start=start, heartbeat=heartbeat,
-        attest_exit=attest_natural)
+        measure=_measured, stop=terminate, clock=clock, sleep=sleep,
+        interval=interval, attestation=BOUND_ATTESTATION, start=start,
+        heartbeat=heartbeat, attest_exit=attest_natural)
 
 
 def watch_build(proc_handle, config, *, interval=0.5, margin=1024**3,
-                clock=time.monotonic, sleep=time.sleep, measure=admit_reserve,
+                measure=None, clock=time.monotonic, sleep=time.sleep,
                 stop=None, snapshot=None, heartbeat=None):
-    """Launcher-tree guard for builds: no CID, exact process-group teardown."""
-    if interval <= 0 or interval > 1 or margin < 1024**3:
-        raise ValueError("unsafe polling interval or disk safety margin")
+    """Launcher-tree guard for builds: no CID, exact process-group teardown.
+
+    ``margin`` and ``measure`` are accepted but never consulted.
+    """
+    if interval <= 0 or interval > 1:
+        raise ValueError("unsafe polling interval")
     start = clock()
     table = proc.snapshot() if snapshot is None else snapshot()
     record = table.get(proc_handle.pid)
@@ -215,15 +196,15 @@ def watch_build(proc_handle, config, *, interval=0.5, margin=1024**3,
     return watch_bound(
         bound, limit=config["rss_bytes"], wall_seconds=config["wall_seconds"],
         running=(lambda: proc_handle.poll() is None), snapshot=take,
-        measure=(lambda: _disk(config, margin, measure)), stop=terminate,
-        clock=clock, sleep=sleep, interval=interval, rss_fn=build.rss,
+        measure=_measured, stop=terminate, clock=clock, sleep=sleep,
+        interval=interval, rss_fn=build.rss,
         heartbeat=heartbeat, start=start)
 
 
-def watch(proc_handle, config, *, interval=1, margin=1024**3,
-          clock=time.monotonic, sleep=time.sleep, measure=admit_reserve,
-          rss=rss_group_bytes, cidfile=None, env=None, stop=None,
-          snapshot=None, mode=None, on_bind=None):
+def watch(proc_handle, config, *, interval=1, margin=1024**3, measure=None,
+          clock=time.monotonic, sleep=time.sleep, rss=rss_group_bytes,
+          cidfile=None, env=None, stop=None, snapshot=None, mode=None,
+          on_bind=None):
     """Legacy sampler for existing callers; bound path for guarded callers."""
     if stop is None:
         stop = config.get("stop")
@@ -231,22 +212,21 @@ def watch(proc_handle, config, *, interval=1, margin=1024**3,
     if bound_cid is not None:
         return watch_pilot(proc_handle, config, cidfile=bound_cid,
                            env=config.get("env", env), interval=interval,
-                           margin=margin, clock=clock, sleep=sleep,
-                           measure=measure, stop=stop, snapshot=snapshot,
+                           margin=margin, measure=measure, clock=clock,
+                           sleep=sleep, stop=stop, snapshot=snapshot,
                            on_bind=on_bind, heartbeat=config.get("heartbeat"))
     if mode == "build" or config.get("guard_mode") == "build":
-        return watch_build(proc_handle, config, interval=interval, margin=margin,
-                           clock=clock, sleep=sleep, measure=measure,
-                           stop=stop, snapshot=snapshot,
+        return watch_build(proc_handle, config, interval=interval,
+                           margin=margin, measure=measure, clock=clock,
+                           sleep=sleep, stop=stop, snapshot=snapshot,
                            heartbeat=config.get("heartbeat"))
-    if interval <= 0 or interval > 1 or margin < 1024**3:
-        raise ValueError("unsafe polling interval or disk safety margin")
+    if interval <= 0 or interval > 1:
+        raise ValueError("unsafe polling interval")
     start = clock()
     peak = 0
     while proc_handle.poll() is None:
         if clock() - start >= config["wall_seconds"]:
             raise GuardExceeded("wall_limit")
-        _disk(config, margin, measure)
         try:
             now = rss(proc_handle.pid)
         except Exception as exc:
