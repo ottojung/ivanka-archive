@@ -25,8 +25,6 @@ EVIDENCE_NAME = ".watchdog-evidence.jsonl"
 # decimal 4e9 bytes; the upper bound is never raised to the ceiling.
 RSS_UPPER_BOUND = 4 * 1024 ** 3
 RSS_LIMIT = 4_000_000_000
-DEFAULT_MIN_FREE = 34_359_738_368
-DEFAULT_RESERVE = 1024 ** 3
 DEFAULT_WALL_SECONDS = 2400
 DEFAULT_INTERVAL = 0.5
 DEFAULT_HEARTBEAT_MAX_AGE = heartbeat.ALIVE_MAX_AGE
@@ -490,15 +488,8 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
     return observed
 
 
-def check_disk(free, *, min_free, reserve):
-    """Reject unreadable or reserve-breaching free space without inventing bytes."""
-    try:
-        value = int(free)
-    except (TypeError, ValueError) as exc:
-        raise GuardExceeded("measurement_unavailable") from exc
-    if value - reserve < min_free:
-        raise GuardExceeded("disk_limit")
-    return value
+# Available-space gating removed by Founder Intent 018. Benchmark execution
+# and admission paths must not query filesystem capacity.
 
 
 def teardown_if_owned(root, worker, cid, env, *, stop=None,
@@ -619,7 +610,7 @@ def blocked_evidence(root, worker, reason, detail=None):
 
 
 def check_once(root, worker, *, storage_conf, graphroot, env=None,
-               min_free=DEFAULT_MIN_FREE, reserve=DEFAULT_RESERVE,
+               min_free=None, reserve=None,
                rss_limit=RSS_LIMIT, wall_seconds=DEFAULT_WALL_SECONDS,
                max_age=DEFAULT_HEARTBEAT_MAX_AGE, heartbeat_path=None,
                monotonic=None, wall_clock=None, snapshot=None, measure=None,
@@ -634,12 +625,16 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
     again before the sample is used for measurement or a pending bind, so a
     PID issued during startup cannot be mistaken for identity drift or an
     orphan.
+
+    Founder Intent 018: available-space checks are not part of admission or
+    enforcement. min_free/reserve/measure are accepted for compatibility and
+    ignored.
     """
+    del min_free, reserve, measure
     mono = monotonic if monotonic is not None else time.monotonic
     wall = wall_clock if wall_clock is not None else time.time
     take = snapshot if snapshot is not None else proc.snapshot
-    if (measure is None or rss_limit <= 0 or wall_seconds <= 0
-            or min_free <= 0 or reserve < 0 or max_age <= 0):
+    if rss_limit <= 0 or wall_seconds <= 0 or max_age <= 0:
         raise GuardExceeded("invalid_config")
     # Policy ceilings are absolute; a caller cannot relax them by injection.
     rss_limit = min(rss_limit, RSS_LIMIT)
@@ -712,8 +707,6 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
                 raise
         else:
             observations["bound"] = {"state": bound["state"]}
-        observations["disk_free_bytes"] = check_disk(
-            measure(), min_free=min_free, reserve=reserve)
         used = observations["bound"].get("rss")
         if used is not None and used > rss_limit:
             raise GuardExceeded("observed_rss_limit")

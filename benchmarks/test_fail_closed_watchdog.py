@@ -280,30 +280,20 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(events[0]["worker"], "beta")
         self.assertEqual(events[0]["cid"], CID_B)
 
-    def test_disk_reserve_and_rss_budget(self):
+    def test_rss_budget_enforced_and_disk_query_ignored(self):
         self.assertLess(watchdog.RSS_LIMIT, watchdog.RSS_UPPER_BOUND)
-        for free, reason in ((FREE, "observing"),
-                             (watchdog.DEFAULT_MIN_FREE
-                              + watchdog.DEFAULT_RESERVE - 1, "disk_limit"),
-                             (None, "measurement_unavailable")):
-            measured = (lambda value=free: value)
-            with self.subTest(reason=reason):
-                self.issue()
-                self.beat()
-                self.stopped.clear()
-                if reason == "observing":
-                    self.assertEqual(
-                        self.check(measure=measured)["result"], "observing")
-                else:
-                    with self.assertRaises(GuardExceeded) as caught:
-                        self.check(measure=measured)
-                    self.assertEqual(caught.exception.reason, reason)
-                    self.assertEqual(self.stopped, [CID])
+        self.issue()
+        self.beat()
+        self.assertEqual(
+            self.check(measure=lambda: (_ for _ in ()).throw(OSError("statvfs")))[
+                "result"],
+            "observing")
         self.issue()
         self.beat()
         with self.assertRaises(GuardExceeded) as caught:
             self.check(snapshots=[self.table(child_rss=4_100_000_000)])
         self.assertEqual(caught.exception.reason, "observed_rss_limit")
+        self.assertEqual(self.stopped, [CID])
 
     def test_verified_cid_teardown_leaves_unrelated_containers_alone(self):
         self.podman_calls.clear()
