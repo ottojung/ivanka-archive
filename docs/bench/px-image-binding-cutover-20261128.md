@@ -46,20 +46,52 @@ other eight IDs pass through unchanged. Regression suites: 114 tests pass
 (px_execution, px_guard_source, px_cohort_scheduler, exploratory_policy,
 startup identity); ruff/diff-check clean.
 
+## Registry promotion and checkpoint reconciliation (part of the named cutover)
+The active registry
+`/workspace/ivanka-exploratory-ten-20261121/private-frozen-ten-pilot-registry-20gib-20261124.json`
+still has `unicycler` `status=source-pinned`, `image_sha256=null`
+(sha256 `248f489e...`). The coordinator-staged registry
+`...private-frozen-ten-pilot-registry-20gib-unicycler-canonical-20261128.json`
+(sha256 `4fefa3a6...`) carries `image_sha256 7eded278...` plus image and pilot
+evidence bindings. `benchmarks/assembler_bench/px_image_cutover.py` provides
+fail-closed, source-only helpers: `registry_promotion_plan` proves only the
+`unicycler` row changes and the digest/evidence identity is exact;
+`apply_registry_promotion` backs up the active registry and atomically installs
+the staged bytes; `reconcile_checkpoint` rebinds
+`state/checkpoint.json` from old plan `0dc0256d...` to new plan
+`122cf99a01dbe143707fa351e27c80e998552a7ae3c585695a56bc04ca6d9128`
+(pending 5220, accepted 738) while carrying forward the SAME completed receipt
+IDs (`ray-physical-PX-R088`, `tadpole-physical-PX-R088`). No receipt, attempt
+index, frozen file or qualification state is reset or edited. The preflight now
+fails closed unless the promotion is exactly one row, the staged hash is
+`4fefa3a6...`, and every completed receipt ID is still known under the promoted
+plan. A new R001 attempt binding must be separately authorized; the original
+`binding_unavailable` receipt stays unchanged.
+
 ## Authorized cutover (only after coordinator/scheduler owner approval)
-1. Re-verify live HEAD `b8720600` and the three base hashes above.
-2. Copy exactly the three prospective files from this immutable tree into
-   `/workspace/ivanka-px-control-cutover`; do not touch any other source,
-   registry, receipt, image store, frozen data, roster or site file.
-3. Re-run the preflight and the regression suites; require exit 0 and
+1. Re-verify live HEAD `b8720600` and the three base hashes above; require a
+   named boundary, zero active leases, drained/downed supervisor and exact
+   runtime attestation. Never copy into a running control.
+2. Copy exactly the three prospective source files from this immutable tree
+   into `/workspace/ivanka-px-control-cutover`; do not touch any other source,
+   receipt, image store, frozen data, roster or site file.
+3. Back up and atomically promote the staged registry, then back up and rebind
+   the derived checkpoint with the unchanged completed receipt IDs (helpers
+   above). Verify exact backup/installed hashes.
+4. Re-run the preflight and the regression suites; require exit 0 and
    `px_guard_source.verify()` success on the new pins.
-4. Only then permit supervisor admission and one fresh R001 retry classified
-   `binding_unavailable`, using a new attempt binding.
+5. Only then permit supervisor admission and one fresh R001 retry classified
+   `binding_unavailable`, using a NEW attempt binding and coordinator-selected
+   frozen inputs. Never rerun or rewrite an unchanged successful case.
 
 ## Rollback
-Under the same named approval, restore the three paths from the immutable base
-commit with exact base hashes:
-`git -C /workspace/ivanka-px-control-cutover checkout b8720600 -- <three paths>`
-then re-verify the three base hashes, re-run `px_guard_source.verify()` and the
-regression suites. No published git history is rewritten; the reviewed PR608
-and prospective cutover branches remain intact for re-review.
+Under the same named approval, restore in reverse order using exact backups:
+1. Restore the active registry from its promotion backup and the checkpoint
+   from its reconciliation backup (`px_image_cutover.restore_from_backup`).
+2. Restore the three source paths from immutable base commit `b8720600` with the
+   base hashes above (`git -C /workspace/ivanka-px-control-cutover checkout
+   b8720600 -- <three paths>`).
+3. Re-verify base hashes, old plan digest, `px_guard_source.verify()` and the
+   regression suites; confirm original receipt files are byte-identical. No
+   published git history is rewritten; the reviewed PR608 and prospective
+   cutover branches remain intact for re-review.

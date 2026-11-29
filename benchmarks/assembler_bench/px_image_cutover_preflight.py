@@ -10,8 +10,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import px_guard_source, px_supervisor
-from .px_execution import resolve_image_id
+from . import px_cohort_scheduler as sched, px_guard_source, px_supervisor
+from . import px_image_cutover as cutover
+from .px_execution import load_cohort, resolve_image_id
 
 ROOT = Path(__file__).resolve().parents[2]
 LIVE_CONTROL = px_guard_source.CONTROL_ROOT
@@ -78,6 +79,19 @@ def check():
     report["image_agent"] = px_supervisor.IMAGE_AGENT
     active = json.loads(LIVE_REGISTRY.read_text())
     staged = json.loads(STAGED_REGISTRY.read_text())
+    report["registry_promotion"] = cutover.registry_promotion_plan(
+        LIVE_REGISTRY, STAGED_REGISTRY)
+    promoted_plan = sched.build_plan(
+        STAGED_REGISTRY, load_cohort(), LIVE_REGISTRY.parent)
+    report["promoted_plan_sha256"] = sched._plan_digest(promoted_plan)
+    checkpoint = sched.checkpoint_path(LIVE_REGISTRY.parent)
+    old_state = json.loads(checkpoint.read_bytes())
+    known = set(promoted_plan.get("accepted_ids", [])) | {
+        sched.receipt_id(arm) for arm in promoted_plan["pending"]}
+    report["checkpoint"] = {"old_plan_sha256": old_state["plan_sha256"],
+                            "completed": old_state["completed"],
+                            "all_completed_known":
+                                set(old_state["completed"]) <= known}
     storage_conf_path = LIVE_REGISTRY.parent / "storage.conf"
     images = {}
     for tool in NINE:
@@ -101,6 +115,9 @@ def check():
         and section.get("driver") == "overlay"
         and section.get("graphroot") == EXPECTED_GRAPHROOT
         and section.get("runroot") == EXPECTED_RUNROOT
+        and report["registry_promotion"]["staged_sha256"] == (
+            "4fefa3a692587ec58e37dac56345cdef7bb18d225ea5be33474579de21d81c31")
+        and report["checkpoint"]["all_completed_known"]
         and len(images) == 9)
     return report
 
