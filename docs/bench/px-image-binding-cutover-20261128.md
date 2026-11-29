@@ -2,7 +2,7 @@
 
 Reviewed PR608 source: `ottojung/ivanka` branch
 `agent/1g3L8XZ2-px-image-resolution-binding-20261128` @
-`0072d41745f352d99177c62a8b04db4b00e4c1e8`.
+`7610a2c50913d8313f2763ed2e682c03c3e4fed9`.
 
 Prospective cutover branch (this tree, on EXACT live control base
 `b8720600c9f10e71472b2b55210badeabc257a81`):
@@ -25,7 +25,7 @@ Other pins carried in the prospective `px_guard_source.py`:
 `CONTROL_IDENTITY_SHA256 = 115bc8b6...`; canonicalized
 `CONTROL_GUARD_SOURCE_SHA256 = a9528e4f3275f1b03d5cbf7d62de061d4fb5f70e928d03c87438c9ade4c1458a`.
 `px_image_cutover_preflight.py` sha256
-`26333f96031512a9ab922e81aafaefd8267d4521dcbe3a5feb0c06fbd5de933b`.
+`1059a9378dbbb35c375a4cfc92c8ea5304049fda83cd02097bdec41ef8c484ce`.
 
 The preflight fails closed automatically unless the live control still has base
 HEAD and exact base bytes (`aafaa2f1...`, `8891c652...`, `073760e5...`), the
@@ -68,8 +68,8 @@ fail-closed, source-only helpers: `registry_promotion_plan` proves only the
 the staged bytes; `reconcile_checkpoint` rebinds
 `state/checkpoint.json` from old plan `0dc0256d...` to new plan
 `122cf99a01dbe143707fa351e27c80e998552a7ae3c585695a56bc04ca6d9128`
-(pending 5220, accepted 738) while carrying forward the SAME completed receipt
-IDs (`ray-physical-PX-R088`, `tadpole-physical-PX-R088`). No receipt, attempt
+(pending 5216, accepted 742) while carrying forward the SAME completed receipt
+IDs (`penguin-physical-PX-R088`, `idba-ud-physical-PX-R089`). No receipt, attempt
 index, frozen file or qualification state is reset or edited. The preflight now
 fails closed unless the promotion is exactly one row, the staged hash is
 `4fefa3a6...`, and every completed receipt ID is still known under the promoted
@@ -85,7 +85,10 @@ plan. A new R001 attempt binding must be separately authorized; the original
    receipt, image store, frozen data, roster or site file.
 3. Back up and atomically promote the staged registry, then back up and rebind
    the derived checkpoint with the unchanged completed receipt IDs (helpers
-   above). Verify exact backup/installed hashes.
+   above). Pass the registry promotion backup as `prepromotion_registry` to
+   `reconcile_checkpoint`, which fails closed unless the carried-forward old
+   checkpoint plan digest equals the plan derived from the pre-promotion active
+   registry. Verify exact backup/installed hashes.
 4. Re-run the preflight and the regression suites; require exit 0 and
    `px_guard_source.verify()` success on the new pins.
 5. Only then permit supervisor admission and one fresh R001 retry classified

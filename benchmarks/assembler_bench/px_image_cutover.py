@@ -29,14 +29,20 @@ def read_json(path):
     return json.loads(Path(path).read_bytes())
 
 
-def atomic_json(path, document):
-    """Write one reviewed document atomically, never in place."""
+def atomic_bytes(path, data):
+    """Publish exact reviewed bytes by rename; readers never see a partial file."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".cutover-tmp")
-    temporary.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    temporary.write_bytes(data)
     os.replace(temporary, target)
     return digest(target)
+
+
+def atomic_json(path, document):
+    """Write one reviewed document atomically, never in place."""
+    return atomic_bytes(
+        path, (json.dumps(document, indent=2, sort_keys=True) + "\n").encode())
 
 
 def registry_promotion_plan(active, staged):
@@ -74,38 +80,46 @@ def registry_promotion_plan(active, staged):
 def apply_registry_promotion(active, staged, backup, plan=None):
     """Back up the active registry, then atomically install the staged one."""
     result = plan or registry_promotion_plan(active, staged)
-    backup = Path(backup)
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    backup.write_bytes(Path(active).read_bytes())
-    Path(active).write_bytes(Path(staged).read_bytes())
+    active_bytes = Path(active).read_bytes()
+    staged_bytes = Path(staged).read_bytes()
+    atomic_bytes(backup, active_bytes)
+    atomic_bytes(active, staged_bytes)
     result = copy.deepcopy(result)
     result["backup_sha256"] = digest(backup)
     result["installed_sha256"] = digest(active)
     return result
 
 
-def reconcile_checkpoint(root, registry, source, backup, *, build=None):
+def reconcile_checkpoint(root, registry, source, backup, *, build=None,
+                         prepromotion_registry=None):
     """Rebind the derived checkpoint after promotion, preserving receipts.
 
     The checkpoint's completed receipt IDs are the resume authority. They are
     carried forward verbatim; no attempt index is reset and no receipt is
     edited. The old checkpoint is backed up before the atomic replacement.
+    The coordinator supplies ``prepromotion_registry`` (the registry promotion
+    backup); reconciliation then fails closed unless the carried-forward old
+    plan digest is the plan derived from that pre-promotion active registry.
     """
     root = Path(root)
     path = sched.checkpoint_path(root)
     previous = read_json(path)
     if previous.get("schema") != sched.CHECKPOINT_SCHEMA:
         raise ValueError("checkpoint schema drift")
-    plan = (build or sched.build_plan)(registry, source, root)
+    build = build or sched.build_plan
+    plan = build(registry, source, root)
     new_digest = sched._plan_digest(plan)
+    if prepromotion_registry is not None:
+        old_plan = build(prepromotion_registry, source, root)
+        if sched._plan_digest(old_plan) != previous["plan_sha256"]:
+            raise ValueError(
+                "checkpoint plan digest does not match pre-promotion registry")
     known = set(plan.get("accepted_ids", [])) | {
         sched.receipt_id(arm) for arm in plan["pending"]}
     completed = list(previous.get("completed", []))
     if not set(completed) <= known:
         raise ValueError("checkpoint completed receipt no longer known")
-    backup = Path(backup)
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    backup.write_bytes(path.read_bytes())
+    atomic_bytes(backup, path.read_bytes())
     state = {"schema": sched.CHECKPOINT_SCHEMA,
              "plan_sha256": new_digest, "completed": completed}
     atomic_json(path, state)
@@ -122,7 +136,7 @@ def restore_from_backup(target, backup):
     expected = digest(backup)
     if digest(target) == expected:
         return expected
-    target.write_bytes(backup.read_bytes())
+    atomic_bytes(target, backup.read_bytes())
     if digest(target) != expected:
         raise ValueError("rollback did not restore exact backup bytes")
     return expected
