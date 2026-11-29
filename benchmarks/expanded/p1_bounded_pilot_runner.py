@@ -320,7 +320,7 @@ COPY_OVERLAY_ADMISSION_PREVIOUS_DIGESTS = {
 }
 COPY_OVERLAY_ADMISSION_DIGESTS = {
     "copy_overlay": ("fail_closed_guard/copy_overlay.py",
-                     "3301c9dfe2859b52dcc887c1b43587143b53f6153ae76f37979830f796d8a82b"),
+                     "bc70529c4a2d580de7a467a0653f59e3fe72005ad94198ea3a5e785cf234dc95"),
     "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
                             "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
     "build": ("fail_closed_guard/build.py",

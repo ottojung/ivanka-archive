@@ -119,8 +119,11 @@ def seal_context(temp, validated):
         + validated["frozen_manifest_sha256"],
         "org.ottojung.ivanka.pilot-role=" + validated["pilot_role"],
     ]
+    # Podman 5.8.2 reuses a cached final layer COMMIT path that allocates its
+    # image-copy temp under read-only /var/tmp even when TMPDIR is redirected.
+    # COPY-only builds run with layer caching disabled in the one-worker guard.
     argv = ["podman", "build", "--network=none", "--pull=never",
-            "--iidfile", str(iidfile)]
+            "--layers=false", "--iidfile", str(iidfile)]
     for label in labels:
         argv.extend(["--label", label])
     argv.extend(["-f", validated["containerfile"], "-t", validated["tag"],
@@ -239,7 +242,7 @@ def validate_plan(plan, *, expected_base, expected_commit, expected_graphroot,
     if digest.hexdigest() != artifact_sha:
         raise GuardExceeded("invalid_plan")
     argv = ["podman", "build", "--network=none", "--pull=never",
-            "-f", str(manifest), "-t", tag, str(context)]
+            "--layers=false", "-f", str(manifest), "-t", tag, str(context)]
     return {"schema": SCHEMA, "base_image": base, "source_commit": commit,
             "context": str(context), "containerfile": str(manifest),
             "source": SOURCE, "destination": DESTINATION,

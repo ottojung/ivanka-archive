@@ -500,6 +500,7 @@ class CopyOverlayTests(unittest.TestCase):
         sealed = dict(validated)
         copy_overlay.seal_context(seal_dir, sealed)
         self.assertIn("--iidfile", sealed["argv"])
+        self.assertIn("--layers=false", sealed["argv"])
         self.assertIn("org.ottojung.ivanka.binary-sha256=" + ARTIFACT_SHA,
                       sealed["argv"])
         (self.context / "extra").write_bytes(b"x")
