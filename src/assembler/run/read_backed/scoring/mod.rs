@@ -1,5 +1,6 @@
 mod spans;
 mod statistics;
+mod tests;
 use super::{index::Hits, Reads, K};
 pub(super) use statistics::Statistics;
 use std::collections::{HashMap, HashSet};
