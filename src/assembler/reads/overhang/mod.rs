@@ -13,8 +13,10 @@ mod test_left_rc;
 
 #[cfg(test)]
 mod test_used;
-#[cfg(test)]
 pub(super) use super::types::Hit;
 
 #[cfg(test)]
 mod test_long_read;
+
+#[cfg(test)]
+mod test_depth_prefilter;

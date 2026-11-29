@@ -1,7 +1,13 @@
+mod hit;
 mod match_hit;
 mod rolling;
-use super::Reads;
-use super::{encode, K};
+#[cfg(test)]
+pub(super) mod test_oracle;
+#[cfg(test)]
+mod test_prefilter_edges;
+#[cfg(test)]
+use super::{build_index, rc};
+pub(super) use super::{encode, Hit, Reads, K};
 pub(crate) use rolling::rolling_query;
 // Scan successive query 31-mers by shifting their two-bit codes rather than
 // re-encoding 31 bases on every overlapping index lookup.
@@ -37,22 +43,7 @@ impl Reads {
             if hits.len() > 50000 {
                 continue;
             }
-            for hit in hits {
-                let original = hit.read / 2;
-                let word = original as usize / 64;
-                let bit = 1u64 << (original as usize % 64);
-                if used[word] & bit != 0 {
-                    continue;
-                }
-                let read = &self.seqs[hit.read as usize];
-                let Some(extension) = match_hit::matching_suffix(contig, read, q, hit.pos as usize)
-                else {
-                    continue;
-                };
-                used[word] |= bit;
-                ext.push(extension.to_vec());
-                ids.push(original);
-            }
+            hit::collect(contig, self, hits, q, &mut used, &mut ext, &mut ids);
         }
         (ext, ids)
     }
