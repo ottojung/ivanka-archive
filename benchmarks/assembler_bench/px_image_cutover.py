@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 
 from . import px_cohort_scheduler as sched
@@ -29,14 +30,34 @@ def read_json(path):
     return json.loads(Path(path).read_bytes())
 
 
+def atomic_write_bytes(path, data):
+    """Same-directory temp + fsync + os.replace; never truncate in place."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        prefix="." + target.name + ".cutover-", dir=str(target.parent))
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        directory = os.open(str(target.parent), os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return digest(target)
+
+
 def atomic_json(path, document):
     """Write one reviewed document atomically, never in place."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + ".cutover-tmp")
-    temporary.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
-    os.replace(temporary, target)
-    return digest(target)
+    blob = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode()
+    return atomic_write_bytes(target, blob)
 
 
 def registry_promotion_plan(active, staged):
@@ -75,27 +96,41 @@ def apply_registry_promotion(active, staged, backup, plan=None):
     """Back up the active registry, then atomically install the staged one."""
     result = plan or registry_promotion_plan(active, staged)
     backup = Path(backup)
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    backup.write_bytes(Path(active).read_bytes())
-    Path(active).write_bytes(Path(staged).read_bytes())
+    atomic_write_bytes(backup, Path(active).read_bytes())
+    atomic_write_bytes(active, Path(staged).read_bytes())
     result = copy.deepcopy(result)
     result["backup_sha256"] = digest(backup)
     result["installed_sha256"] = digest(active)
     return result
 
 
-def reconcile_checkpoint(root, registry, source, backup, *, build=None):
+def checkpoint_matches_registry(root, registry, source, *, build=None):
+    """Fail closed unless the checkpoint plan is the ACTIVE registry's plan."""
+    root = Path(root)
+    state = read_json(sched.checkpoint_path(root))
+    if state.get("schema") != sched.CHECKPOINT_SCHEMA:
+        raise ValueError("checkpoint schema drift")
+    plan = (build or sched.build_plan)(registry, source, root)
+    return state.get("plan_sha256") == sched._plan_digest(plan)
+
+
+def reconcile_checkpoint(root, registry, source, backup, *, active_registry,
+                         build=None):
     """Rebind the derived checkpoint after promotion, preserving receipts.
 
     The checkpoint's completed receipt IDs are the resume authority. They are
     carried forward verbatim; no attempt index is reset and no receipt is
-    edited. The old checkpoint is backed up before the atomic replacement.
+    edited. Before rebinding, the old plan digest must match the pre-promotion
+    ACTIVE registry plan; a stale checkpoint fails closed.
     """
     root = Path(root)
     path = sched.checkpoint_path(root)
     previous = read_json(path)
     if previous.get("schema") != sched.CHECKPOINT_SCHEMA:
         raise ValueError("checkpoint schema drift")
+    if not checkpoint_matches_registry(
+            root, active_registry, source, build=build):
+        raise ValueError("checkpoint plan does not match active registry")
     plan = (build or sched.build_plan)(registry, source, root)
     new_digest = sched._plan_digest(plan)
     known = set(plan.get("accepted_ids", [])) | {
@@ -116,13 +151,19 @@ def reconcile_checkpoint(root, registry, source, backup, *, build=None):
             "backup_sha256": digest(backup)}
 
 
-def restore_from_backup(target, backup):
-    """Restore one exact reviewed artifact from its named backup."""
+def restore_from_backup(target, backup, expected_sha256=None):
+    """Restore one exact reviewed artifact from its named backup.
+
+    ``expected_sha256`` is the trusted digest recorded when the backup was
+    made; a tampered backup fails closed even if target now matches it.
+    """
     target, backup = Path(target), Path(backup)
     expected = digest(backup)
+    if expected_sha256 is not None and expected != expected_sha256:
+        raise ValueError("rollback backup digest drift")
     if digest(target) == expected:
         return expected
-    target.write_bytes(backup.read_bytes())
+    atomic_write_bytes(target, backup.read_bytes())
     if digest(target) != expected:
         raise ValueError("rollback did not restore exact backup bytes")
     return expected

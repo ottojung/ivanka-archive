@@ -88,10 +88,15 @@ def check():
     old_state = json.loads(checkpoint.read_bytes())
     known = set(promoted_plan.get("accepted_ids", [])) | {
         sched.receipt_id(arm) for arm in promoted_plan["pending"]}
-    report["checkpoint"] = {"old_plan_sha256": old_state["plan_sha256"],
-                            "completed": old_state["completed"],
-                            "all_completed_known":
-                                set(old_state["completed"]) <= known}
+    report["checkpoint"] = {
+        "old_plan_sha256": old_state["plan_sha256"],
+        "matches_active_registry_plan": cutover.checkpoint_matches_registry(
+            LIVE_REGISTRY.parent, LIVE_REGISTRY, load_cohort()),
+        "completed": old_state["completed"],
+        "completed_count": len(old_state["completed"]),
+        "promoted_pending_count": len(promoted_plan["pending"]),
+        "promoted_accepted_count": len(promoted_plan.get("accepted_ids", [])),
+        "all_completed_known": set(old_state["completed"]) <= known}
     storage_conf_path = LIVE_REGISTRY.parent / "storage.conf"
     images = {}
     for tool in NINE:
@@ -117,6 +122,7 @@ def check():
         and section.get("runroot") == EXPECTED_RUNROOT
         and report["registry_promotion"]["staged_sha256"] == (
             "4fefa3a692587ec58e37dac56345cdef7bb18d225ea5be33474579de21d81c31")
+        and report["checkpoint"]["matches_active_registry_plan"]
         and report["checkpoint"]["all_completed_known"]
         and len(images) == 9)
     return report

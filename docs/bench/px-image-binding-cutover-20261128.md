@@ -2,7 +2,8 @@
 
 Reviewed PR608 source: `ottojung/ivanka` branch
 `agent/1g3L8XZ2-px-image-resolution-binding-20261128` @
-`0072d41745f352d99177c62a8b04db4b00e4c1e8`.
+`7610a2c50913d8313f2763ed2e682c03c3e4fed9` (rebased on current main; hosted
+CI all green).
 
 Prospective cutover branch (this tree, on EXACT live control base
 `b8720600c9f10e71472b2b55210badeabc257a81`):
@@ -25,7 +26,11 @@ Other pins carried in the prospective `px_guard_source.py`:
 `CONTROL_IDENTITY_SHA256 = 115bc8b6...`; canonicalized
 `CONTROL_GUARD_SOURCE_SHA256 = a9528e4f3275f1b03d5cbf7d62de061d4fb5f70e928d03c87438c9ade4c1458a`.
 `px_image_cutover_preflight.py` sha256
-`26333f96031512a9ab922e81aafaefd8267d4521dcbe3a5feb0c06fbd5de933b`.
+`6cec3c21efd1e36e8843e9c2ef01550ad354defb11182a875e5d5279dc520619`;
+`px_image_cutover.py` sha256
+`3592c5a514f7282ceb8702c46f11027156032a7ec3a69bae9ded7f1983aafde9`;
+`test_px_image_cutover.py` sha256
+`3cf90fa7e76e73601def07a11826bee66d2aa9773cce41e1db284fd1566e9535`.
 
 The preflight fails closed automatically unless the live control still has base
 HEAD and exact base bytes (`aafaa2f1...`, `8891c652...`, `073760e5...`), the
@@ -66,11 +71,16 @@ fail-closed, source-only helpers: `registry_promotion_plan` proves only the
 `unicycler` row changes and the digest/evidence identity is exact;
 `apply_registry_promotion` backs up the active registry and atomically installs
 the staged bytes; `reconcile_checkpoint` rebinds
-`state/checkpoint.json` from old plan `0dc0256d...` to new plan
-`122cf99a01dbe143707fa351e27c80e998552a7ae3c585695a56bc04ca6d9128`
-(pending 5220, accepted 738) while carrying forward the SAME completed receipt
-IDs (`ray-physical-PX-R088`, `tadpole-physical-PX-R088`). No receipt, attempt
-index, frozen file or qualification state is reset or edited. The preflight now
+`state/checkpoint.json` from the freshly verified pre-promotion plan digest to
+the freshly computed promoted plan digest, while carrying forward the SAME
+completed receipt IDs. Pending/accepted counts
+and completed IDs are DYNAMIC and must be re-read from the fresh snapshot at the
+actual drained boundary; the preflight reports them but never hardcodes them.
+Before rebinding, the old checkpoint plan digest is asserted against the
+pre-promotion ACTIVE registry plan; a stale checkpoint fails closed. No receipt,
+attempt index, frozen file or qualification state is reset or edited. Promotion,
+backup and restore use same-directory temp files, fsync and `os.replace`, never
+truncate-in-place; restore also fails closed on backup digest drift. The preflight now
 fails closed unless the promotion is exactly one row, the staged hash is
 `4fefa3a6...`, and every completed receipt ID is still known under the promoted
 plan. A new R001 attempt binding must be separately authorized; the original
