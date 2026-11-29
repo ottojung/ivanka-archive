@@ -3,6 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -39,6 +41,35 @@ def runs():
              "images": {"legacy": LEGACY, "example": MANIFEST,
                         "unmapped": None},
              "roster": [], "micall_fork_provenance": {}}]
+
+
+def build_evidence(root, *, tool="fresh", bound=UNKNOWN, local_id=LOCAL):
+    """Write a genuine receipt, registry candidate and read-only ID inventory."""
+    receipts = Path(root) / "receipts"
+    receipts.mkdir()
+    path = receipts / ("image-" + tool + ".json")
+    path.write_text(json.dumps({
+        "schema": ident.RECEIPT_SCHEMA, "tool_id": tool,
+        "image_sha256": bound, "source_commit": SOURCE,
+        "adapter_commit": ADAPTER, "adapter_branch": "bench/assembler-" + tool,
+        "native_binary_sha256": "a" * 64, "pilot": False,
+        "benchmark": False, "qualifying": False}))
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Real registries leave candidate.adapter_commit null and pin the adapter
+    # only in adapter_branch_commits.
+    registry = {"schema": "ivanka.exploratory.assemblers.v1", "candidates": [{
+        "id": tool, "status": "image-pinned", "image_sha256": bound,
+        "source_commit": SOURCE, "adapter_commit": None,
+        "image_evidence": {"path": str(path), "sha256": sha}}],
+        "adapter_branch_commits": {tool: ADAPTER}}
+    preflight = {"schema": ident.PREFLIGHT_SCHEMA, "ok": True,
+                 "storage": {"driver": "overlay", "graphroot": "/store/root",
+                             "runroot": "/store/run"},
+                 "images": {tool: {"bound": bound, "local_id": local_id}}}
+    source = Path(root) / "preflight.json"
+    source.write_text(json.dumps(preflight, sort_keys=True))
+    return receipts, registry, preflight, hashlib.sha256(
+        source.read_bytes()).hexdigest(), path
 
 
 class ContainerImageIdentityTests(unittest.TestCase):
@@ -175,6 +206,207 @@ class ContainerImageIdentityTests(unittest.TestCase):
             asset = output / "bench/data/container-image-ids.json"
             self.assertTrue(asset.is_file())
             self.assertEqual(json.loads(asset.read_text())["schema"], ident.SCHEMA)
+
+    def test_refresh_adds_verified_build_but_not_source_pinned(self):
+        doc = document()
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts, registry, preflight, sha, _ = build_evidence(tmp)
+            updated = ident.refresh(doc, preflight=preflight,
+                                    inventory_sha256=sha, registry=registry,
+                                    receipts=receipts)
+            record = updated["identities"][UNKNOWN]
+            self.assertEqual(record["container_image_id"], LOCAL)
+            self.assertEqual(record["method"], ident.REPO_DIGEST)
+            entry = updated["builds"]["fresh"]
+            self.assertEqual(entry["image_sha256"], UNKNOWN)
+            self.assertEqual(entry["container_image_id"], LOCAL)
+            self.assertEqual(entry["source_branch"], "bench/assembler-fresh")
+            self.assertEqual(ident.check(updated), 3)
+            self.assertNotIn(UNKNOWN, doc["identities"])
+            self.assertNotIn("fresh", doc["builds"])
+            pinned = json.loads(json.dumps(registry))
+            pinned["candidates"][0].update(
+                status="source-pinned", image_sha256=None)
+            with self.assertRaises(ValueError):
+                ident.refresh(doc, preflight=preflight, inventory_sha256=sha,
+                              registry=pinned, receipts=receipts)
+
+    def test_refresh_tamper_and_ambiguity_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts, registry, preflight, sha, path = build_evidence(tmp)
+            doc = document()
+            receipt = json.loads(path.read_text())
+            receipt["native_binary_sha256"] = "f" * 64
+            path.write_text(json.dumps(receipt))
+            with self.assertRaises(ValueError):
+                ident.refresh(doc, preflight=preflight, inventory_sha256=sha,
+                              registry=registry, receipts=receipts)
+            path.write_text(json.dumps({"schema": ident.RECEIPT_SCHEMA,
+                "tool_id": "fresh", "image_sha256": UNKNOWN,
+                "source_commit": SOURCE, "adapter_commit": ADAPTER,
+                "native_binary_sha256": "a" * 64, "pilot": False,
+                "benchmark": False, "qualifying": False}))
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            registry["candidates"][0]["image_evidence"]["sha256"] = sha
+            ambiguous = json.loads(json.dumps(preflight))
+            ambiguous["images"]["other"] = {"bound": UNKNOWN,
+                                            "local_id": "a" * 64}
+            with self.assertRaises(ValueError):
+                ident.refresh(doc, preflight=ambiguous, inventory_sha256=sha,
+                              registry=registry, receipts=receipts)
+            conflicted = document()
+            conflicted["identities"][UNKNOWN] = {
+                "container_image_id": "a" * 64, "status": "verified",
+                "method": ident.ATTESTED, "evidence": "older-source"}
+            with self.assertRaises(ValueError):
+                ident.refresh(conflicted, preflight=preflight,
+                              inventory_sha256=sha, registry=registry,
+                              receipts=receipts)
+
+    def test_publisher_imports_verified_build_asset_atomically(self):
+        from unittest.mock import patch
+        from assembler_bench import px_cohort_ingest as publisher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / "site"
+            shutil.copytree(SITE, site)
+            receipts, registry, preflight, _, _ = build_evidence(tmp)
+            registry_path = Path(tmp) / "registry.json"
+            registry_path.write_text(json.dumps(registry))
+            preflight_path = Path(tmp) / "preflight.json"
+            preflight_path.write_text(json.dumps(preflight, sort_keys=True))
+            evidence = json.loads((site / "data/assembler-evidence.json").read_text())
+            report = json.loads((site / "data/runs.json").read_text())
+            asset = site / "data/container-image-ids.json"
+            identity = {"preflight": preflight_path, "receipts": receipts}
+            with patch.object(publisher, "ingest",
+                              return_value=(evidence, report, [], {})), \
+                 patch("assembler_bench.site_build.validate_public_site"):
+                publisher.publish(site, Path(tmp) / "root", Path(tmp) / "real",
+                                  registry_path=registry_path,
+                                  identity_evidence=identity)
+            updated = json.loads(asset.read_text())
+            self.assertEqual(updated["identities"][UNKNOWN]["container_image_id"],
+                             LOCAL)
+            self.assertEqual(updated["builds"]["fresh"]["image_sha256"], UNKNOWN)
+            self.assertEqual(json.loads((site / "data/runs.json").read_text()),
+                             report)
+            self.assertEqual(json.loads(
+                (site / "data/assembler-evidence.json").read_text()), evidence)
+            # A mismatched source fails before any asset is written.
+            drifted = json.loads(json.dumps(preflight))
+            drifted["images"]["fresh"]["bound"] = "a" * 64
+            preflight_path.write_text(json.dumps(drifted, sort_keys=True))
+            with patch.object(publisher, "ingest",
+                              return_value=(evidence, report, [], {})), \
+                 patch("assembler_bench.site_build.validate_public_site"):
+                with self.assertRaises(ValueError):
+                    publisher.publish(site, Path(tmp) / "root",
+                                      Path(tmp) / "real",
+                                      registry_path=registry_path,
+                                      identity_evidence=identity)
+            self.assertEqual(asset.read_bytes(),
+                             json.dumps(updated, sort_keys=True,
+                                        separators=(",", ":")).encode() + b"\n")
+
+    def test_refresh_preserves_history_and_never_marks_measured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts, registry, preflight, sha, _ = build_evidence(tmp)
+            doc = document()
+            historic = "a" * 64
+            doc["identities"][historic] = {
+                "container_image_id": historic, "status": "verified",
+                "method": ident.ATTESTED, "evidence": "old-attestation"}
+            updated = ident.refresh(doc, preflight=preflight,
+                                    inventory_sha256=sha, registry=registry,
+                                    receipts=receipts)
+            measured = ident.refresh(updated, preflight=preflight,
+                                     inventory_sha256=sha, registry=registry,
+                                     receipts=receipts, measured=("fresh",))
+            self.assertNotIn("fresh", measured["builds"])
+            self.assertEqual(measured["identities"][historic],
+                             doc["identities"][historic])
+            self.assertEqual(measured["identities"][LEGACY],
+                             doc["identities"][LEGACY])
+            self.assertEqual(measured["identities"][UNKNOWN]["container_image_id"],
+                             LOCAL)
+            self.assertEqual(ident.check(measured), 4)
+
+    def test_real_registry_shape_and_adapter_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts, registry, preflight, sha, _ = build_evidence(tmp)
+            self.assertIsNone(registry["candidates"][0]["adapter_commit"])
+            updated = ident.refresh(document(), preflight=preflight,
+                                    inventory_sha256=sha, registry=registry,
+                                    receipts=receipts)
+            self.assertEqual(updated["builds"]["fresh"]["adapter_commit"], ADAPTER)
+            conflicted = json.loads(json.dumps(registry))
+            conflicted["candidates"][0]["adapter_commit"] = "f" * 40
+            with self.assertRaises(ValueError):
+                ident.refresh(document(), preflight=preflight,
+                              inventory_sha256=sha, registry=conflicted,
+                              receipts=receipts)
+
+    def test_historical_digest_survives_new_verified_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts, registry, preflight, sha, _ = build_evidence(tmp)
+            doc = document()
+            doc["source"]["images"]["fresh"] = {
+                "bound": LEGACY, "container_image_id": LEGACY}
+            doc["identities"][LEGACY] = {
+                "container_image_id": LEGACY, "status": "verified",
+                "method": ident.LOCAL_ID, "evidence": "historical-store"}
+            updated = ident.refresh(doc, preflight=preflight,
+                                    inventory_sha256=sha, registry=registry,
+                                    receipts=receipts)
+            source = updated["source"]["images"]
+            self.assertEqual(source["fresh"], {
+                "bound": LEGACY, "container_image_id": LEGACY})
+            self.assertEqual(source["fresh@" + UNKNOWN], {
+                "bound": UNKNOWN, "container_image_id": LOCAL})
+            self.assertEqual(updated["identities"][LEGACY][
+                "container_image_id"], LEGACY)
+            self.assertEqual(updated["identities"][UNKNOWN][
+                "container_image_id"], LOCAL)
+            self.assertEqual(ident.check(updated), 3)
+
+    def test_terminal_failure_without_score_counts_as_measured(self):
+        from assembler_bench.px_cohort_ingest import measured_tools
+        evidence = {"assemblers": [
+            {"id": "failed", "cases": [{"outcome": "failure",
+                                        "failure_reason": "guard",
+                                        "score": None}]},
+            {"id": "scored", "cases": [{"score": 12.5}]},
+            {"id": "unbuilt", "cases": []}]}
+        self.assertEqual(measured_tools(evidence), {"failed", "scored"})
+
+    def test_production_refresh_cli_with_real_registry_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts, registry, preflight, _, _ = build_evidence(tmp)
+            registry_path = Path(tmp) / "registry.json"
+            registry_path.write_text(json.dumps(registry))
+            preflight_path = Path(tmp) / "preflight.json"
+            preflight_path.write_text(json.dumps(preflight, sort_keys=True))
+            output = Path(tmp) / "staged-asset.json"
+            command = [sys.executable, "-m",
+                       "benchmarks.assembler_bench.container_image_identity",
+                       "--site", str(SITE), "--preflight", str(preflight_path),
+                       "--registry", str(registry_path), "--receipts",
+                       str(receipts), "--output", str(output)]
+            done = subprocess.run(command, cwd=Path(__file__).resolve().parents[1],
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("CONTAINER_IMAGE_IDS_REFRESHED", done.stdout)
+            staged = json.loads(output.read_text())
+            self.assertEqual(staged["identities"][UNKNOWN]["container_image_id"],
+                             LOCAL)
+            self.assertEqual(ident.check(staged), 32)
+            tampered = json.loads(json.dumps(preflight))
+            tampered["images"]["fresh"]["bound"] = "a" * 64
+            preflight_path.write_text(json.dumps(tampered, sort_keys=True))
+            failed = subprocess.run(command, cwd=Path(__file__).resolve().parents[1],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(failed.returncode, 0)
 
 
 if __name__ == "__main__":
