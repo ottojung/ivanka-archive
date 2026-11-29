@@ -196,6 +196,7 @@ def evidence_case(receipt, original_binding, timing_path):
         "conseq_csv_sha256": receipt["outputs"]["conseq_csv_sha256"],
         "peak_ram_observed_mib": receipt["diagnostics"][
             "peak_ram_observed_mib"],
+        "diagnostics": copy.deepcopy(receipt["diagnostics"]),
     }
 
 

@@ -133,6 +133,8 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
         self.assertEqual(case["runtime_seconds"], self.receipt["seconds"])
         self.assertEqual(case["timing_file_sha256"], hashlib.sha256(
             timing_file.read_bytes()).hexdigest())
+        self.assertEqual(case["diagnostics"]["peak_ram_observed_mib"],
+                         self.receipt["diagnostics"]["peak_ram_observed_mib"])
 
         evidence = json.loads((self.site / "assembler-evidence.json")
                               .read_bytes())
