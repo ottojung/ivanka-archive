@@ -197,7 +197,7 @@ def watch_build(proc_handle, config, *, interval=0.5, margin=1024**3,
         bound, limit=config["rss_bytes"], wall_seconds=config["wall_seconds"],
         running=(lambda: proc_handle.poll() is None), snapshot=take,
         measure=_measured, stop=terminate, clock=clock, sleep=sleep,
-        interval=interval, rss_fn=build.rss,
+        interval=interval, rss_fn=build.rss, rss_retry=3,
         heartbeat=heartbeat, start=start)
 
 
