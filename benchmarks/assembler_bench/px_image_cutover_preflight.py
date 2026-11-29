@@ -23,6 +23,7 @@ STAGED_REGISTRY = (ROOT.parent / "ivanka-exploratory-ten-20261121" /
 EXECUTION = "benchmarks/assembler_bench/px_execution.py"
 IDENTITY = "benchmarks/assembler_bench/px_control_identity.json"
 GUARD_SOURCE = "benchmarks/assembler_bench/px_guard_source.py"
+SUPERVISOR = "benchmarks/assembler_bench/px_supervisor.py"
 NINE = ("skesa", "idba-ud", "minia", "ray", "tadpole", "soapdenovo2",
         "fermi-lite", "penguin", "unicycler")
 BASE_HEAD = "b8720600c9f10e71472b2b55210badeabc257a81"
@@ -30,6 +31,8 @@ OLD_EXECUTION = "aafaa2f1f68709d83226f5f0f9c02c36e13e038938289917e62925ff25c54d5
 OLD_IDENTITY = "8891c6520f9aaa652ce0f9bde800513333ebdc0f57f4986777ad9fc4189d0286"
 OLD_GUARD_SOURCE = (
     "073760e54137acd6cbbe913c4a6cfa8ad2c59d12285ca9380023a7deec670d69")
+OLD_SUPERVISOR = (
+    "8300d37b626e8618bc82c0fce249744d8f49048bb337a269c66447b9d3af961a")
 EXPECTED_GRAPHROOT = "/workspace/ivanka-exploratory-podman-20261121/store"
 EXPECTED_RUNROOT = "/workspace/ivanka-exploratory-podman-20261121/run"
 
@@ -56,10 +59,15 @@ def check():
     report["live_control_guard_source_sha256"] = digest(
         LIVE_CONTROL / GUARD_SOURCE)
     report["base_guard_source_sha256"] = OLD_GUARD_SOURCE
+    report["live_control_supervisor_sha256"] = digest(LIVE_CONTROL / SUPERVISOR)
+    report["base_supervisor_sha256"] = OLD_SUPERVISOR
     prospective_execution = digest(ROOT / EXECUTION)
     report["prospective_execution_sha256"] = prospective_execution
+    prospective_supervisor = digest(ROOT / SUPERVISOR)
+    report["prospective_supervisor_sha256"] = prospective_supervisor
     identity = json.loads((ROOT / IDENTITY).read_text())
     report["manifest_execution_sha256"] = identity["sources"][EXECUTION]
+    report["manifest_supervisor_sha256"] = identity["sources"][SUPERVISOR]
     conf = configparser.ConfigParser()
     if not conf.read(LIVE_REGISTRY.parent / "storage.conf"):
         raise ValueError("pinned Podman storage config unreadable")
@@ -112,7 +120,9 @@ def check():
         and report["live_control_execution_sha256"] == OLD_EXECUTION
         and report["live_control_identity_sha256"] == OLD_IDENTITY
         and report["live_control_guard_source_sha256"] == OLD_GUARD_SOURCE
+        and report["live_control_supervisor_sha256"] == OLD_SUPERVISOR
         and prospective_execution == report["manifest_execution_sha256"]
+        and prospective_supervisor == report["manifest_supervisor_sha256"]
         and report["prospective_identity_sha256"]
         == report["declared_identity_sha256"]
         and report["guard_source_canonical_sha256"]
