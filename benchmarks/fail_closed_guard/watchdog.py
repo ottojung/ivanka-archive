@@ -390,7 +390,31 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
     uncertain controller with an absent CID still fails closed.
     """
     if bound.get("state") == "bound_group":
-        return verify_group_bound(bound, table)
+        try:
+            return verify_group_bound(bound, table)
+        except GuardExceeded:
+            # A process-group build may finish while its controller is still
+            # inspecting the image and preparing teardown. The observer may
+            # recognize that natural finalization ONLY with a live, exact
+            # controller plus a fresh trustworthy full-group absence/quiescence
+            # proof. It never fabricates an RSS reading, releases a lease or
+            # writes a receipt, and never relaxes the wall deadline.
+            if not (controller_live and heartbeat_record is not None):
+                raise
+            absence = None
+            if group_absence_proven(bound, table):
+                absence = {"observed_absent": True,
+                           "method": "process_group_absence_proven"}
+            else:
+                proof = group_quiesced(bound, table)
+                if proof:
+                    absence = {"observed_absent": False,
+                               "method": "process_group_quiesced",
+                               "quiescent_zombies": proof.get("quiescent_zombies")}
+            if absence is None:
+                raise
+            return {"state": "natural_exit", "rss": None, "members": 0,
+                    "identity": None, "absence_proof": absence}
     cid = bound["cid"]
     if not isinstance(cid, str) or not binding.CID.fullmatch(cid):
         raise GuardExceeded("binding_unavailable")

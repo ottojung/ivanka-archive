@@ -106,6 +106,29 @@ class BuildGroupBoundExitRaceTest(unittest.TestCase):
                                         self.table(leader_exited=True))
         self.assertEqual(caught.exception.reason, "measurement_unavailable")
 
+    def test_independent_observer_natural_finalization_needs_proof(self):
+        bound = self.bound()
+        beat = {"schema": "watchdog-alive", "pid": 4242,
+                "fingerprint": [7, 9], "cid": None}
+        # Full trustworthy absence, live controller, no fabricated RSS and
+        # no lease release by the observer.
+        observed = watchdog.verify_bound(
+            bound, {}, {}, controller_live=True, heartbeat_record=beat)
+        self.assertEqual(observed["state"], "natural_exit")
+        self.assertIsNone(observed["rss"])
+        self.assertEqual(observed["absence_proof"]["method"],
+                         "process_group_absence_proven")
+        # Without a live verified controller the same absence stays fail-closed.
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_bound(bound, {}, {}, controller_live=False,
+                                  heartbeat_record=beat)
+        self.assertEqual(caught.exception.reason, "identity_lost")
+        # A live unreadable member is never converted to a natural exit.
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_bound(bound, {}, self.table(child_exited=False),
+                                  controller_live=True, heartbeat_record=beat)
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
+
     def test_independent_watchdog_verify_bound_build_group(self):
         observed = watchdog.verify_bound(self.bound(), {}, self.table())
         self.assertEqual(observed["rss"], 1000)

@@ -327,6 +327,79 @@ class CopyOverlayTests(unittest.TestCase):
         self.assertIsNone(result.get("reason"))
         self.assertGreater(result["peak_rss"], 0)
 
+    def test_exit_after_second_poll_before_snapshot_is_not_measured(self):
+        self.ping()
+        live = self.table()
+        after_exit = self.table()
+        after_exit[4244].update(rss=None, state="Z", exit_proven=True)
+
+        class CompletingHandle(Handle):
+            def __init__(self):
+                super().__init__(PID)
+                self.done = False
+
+            def poll(self):
+                return 0 if self.done else None
+
+        handle = CompletingHandle()
+
+        def take():
+            # The launcher exits while the /proc snapshot is being assembled.
+            handle.done = True
+            return after_exit
+
+        with patch.object(watchdog, "verify_group_bound",
+                          wraps=watchdog.verify_group_bound) as verified:
+            result = self.run_build(table=live, handle=handle,
+                                    snapshot=take)
+        self.assertEqual(verified.call_count, 1)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertGreater(result["peak_rss"], 0)
+
+    def test_failed_measurement_finalizes_only_with_real_exit_and_absence(self):
+        self.ping()
+        live = self.table()
+
+        class CompletingHandle(Handle):
+            def __init__(self):
+                super().__init__(PID)
+                self.done = False
+
+            def poll(self):
+                return 0 if self.done else None
+
+        handle = CompletingHandle()
+
+        calls = [0]
+
+        def take():
+            calls[0] += 1
+            # First three reads are watchdog readiness, lease clearance and
+            # the initial live bind. The next read observes the group gone.
+            if calls[0] <= 3:
+                return live
+            return {CONTROLLER: record(CONTROLLER, 100, pgid=CONTROLLER,
+                                       ns=7, cmd="watchdog", rss=1)}
+
+        real_verify = watchdog.verify_group_bound
+
+        def verify_and_exit(bound, table):
+            # The measured observation fails first; the launcher has already
+            # exited by the time the controller re-polls.
+            if PID not in table:
+                handle.done = True
+            return real_verify(bound, table)
+
+        with patch.object(watchdog, "verify_group_bound",
+                          side_effect=verify_and_exit) as verified:
+            result = self.run_build(table=live, handle=handle,
+                                    snapshot=take)
+        self.assertEqual(verified.call_count, 2)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertGreater(result["peak_rss"], 0)
+
     def test_natural_exit_needs_full_absence_proof_and_no_signal(self):
         self.ping()
         live = self.table()

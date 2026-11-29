@@ -466,8 +466,26 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
                 if handle.poll() is not None:
                     break
                 table = take()
+                # The launcher can also exit between the second poll and this
+                # snapshot. Re-check before measuring so a post-exit table is
+                # never mistaken for a live sample.
+                if handle.poll() is not None:
+                    break
                 bound = watchdog.bound_from_lease(root, ident, pinned)
-                observed = watchdog.verify_group_bound(bound, table)
+                try:
+                    observed = watchdog.verify_group_bound(bound, table)
+                except GuardExceeded:
+                    # A failed measurement is still a failed observation unless
+                    # the launcher's own wait status proves terminal AND a
+                    # fresh trustworthy snapshot proves the exact group absent
+                    # or quiescent. The existing initial live measurement is
+                    # the peak; no RSS is invented for the exited interval.
+                    if (handle.poll() is None
+                            or state.get("peak_rss") is None
+                            or not (watchdog.group_absence_proven(bound, table)
+                                    or watchdog.group_quiesced(bound, table))):
+                        raise
+                    break
                 state["peak_rss"] = max(state["peak_rss"] or 0,
                                         observed["rss"])
                 if observed["rss"] > limit:
