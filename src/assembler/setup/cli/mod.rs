@@ -11,7 +11,7 @@ pub(crate) use config::Config;
 pub(crate) fn parse() -> Result<Config, String> {
     let args = std::env::args().collect::<Vec<_>>();
     let mut parsed = Args {
-        max: 16,
+        max: 24,
         ..Args::default()
     };
     let mut i = 1;

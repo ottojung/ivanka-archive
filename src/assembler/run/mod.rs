@@ -20,7 +20,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let now = Instant::now();
     let prepared = prepare::assemble(&config)?;
     let standard = config.max_pairs.is_none()
-        && config.max_contigs == 16
+        && config.max_contigs == 24
         && config.seeds.is_none()
         && config.audit.is_none();
     let written = finish::write(

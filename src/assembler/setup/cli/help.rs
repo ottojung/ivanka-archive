@@ -4,7 +4,7 @@ pub(super) fn show() {
         "ivanka --reads1 R1.fastq.gz --reads2 R2.fastq.gz ",
         "--output contigs.fasta
 ",
-        "Optional: --max-contigs N (default 16, maximum 1000)
+        "Optional: --max-contigs N (default 24, maximum 1000)
 ",
         "          --max-pairs N (default unlimited; use to bound memory)
 ",
