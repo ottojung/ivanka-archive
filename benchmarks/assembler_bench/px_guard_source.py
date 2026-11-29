@@ -9,8 +9,9 @@ authorization.
 Two explicit, non-self-referential identities are bound by reviewed source
 hashes and operator-attested manifests:
 
-* the immutable guard deployment checkout (``DEPLOYED_ROOT``) is the reviewed
-  PR535 merge ``165a86b3``. It may be staged as a git checkout or a COPY
+* the guard deployment checkout (``DEPLOYED_ROOT``) is the reviewed
+  exit-race fix ``678ee5c5`` (rollback ``165a86b3``). It may be staged as a git
+  checkout or a COPY
   image. If ``.git`` exists, HEAD is checked against ``DEPLOYED_HEAD``. In all
   cases the reviewed manifest and exact module-byte chain are required.
 * the operator/retry/supervisor control checkout (``CONTROL_ROOT``) is created
@@ -36,14 +37,14 @@ CONTROL_IDENTITY_SCHEMA = "ivanka.px.control-source-identity.v1"
 CONTROL_IDENTITY_SHA256 = "8891c6520f9aaa652ce0f9bde800513333ebdc0f57f4986777ad9fc4189d0286"
 CONTROL_RETRY_SOURCE = "benchmarks/assembler_bench/px_retry_authorization.py"
 CONTROL_RETRY_SHA256 = "0ba6009b3bb63411e92b159d54e7cb7e62bef9fb7d0cc31113b5320792acb3e6"
-CONTROL_GUARD_SOURCE_SHA256 = "69e657398cd6215b94a421d39a94b90c147c34122ed007e3395a2df761ae2885"
+CONTROL_GUARD_SOURCE_SHA256 = "0b0ba9d32f78eeec4a8a1c4c65d70d9e1ed2552ee35bb434be0870ac28f51ac8"
 
 # Immutable guard deployment checkout (reviewed PR535 merge). Preserve .git.
 DEPLOYED_ROOT = Path("/workspace/ivanka-guard-pr535-staged-20261127")
-DEPLOYED_HEAD = "165a86b38c0bc29b4f8e0281a39ca59b909a6563"
+DEPLOYED_HEAD = "678ee5c5b9f4898041346ff51250ada7d73917d0"
 IDENTITY_NAME = "px_guard_identity.json"
 IDENTITY_SCHEMA = "ivanka.px.guard-source-identity.v1"
-IDENTITY_SHA256 = "7675143e1c2892383b59b2ca17f5fd7845c14945aacf1e175365862d0c6a04d9"
+IDENTITY_SHA256 = "8d53ab7548d7695d9082cefa1d3784c17dc6160b39df7904266fa35511eb2782"
 
 # Origin of the constant-time shared disk reserve (PR #510). Retained evidence.
 RESERVE_COMMIT = "af1f10d19143fa7a00134a01b56a858ef8a09647"
@@ -64,6 +65,7 @@ WATCHDOG = (
     "benchmarks/fail_closed_guard/startup.py",
     "benchmarks/fail_closed_guard/watchdog_cli.py",
     "benchmarks/fail_closed_guard/build.py",
+    "benchmarks/fail_closed_guard/tree.py",
     "benchmarks/fail_closed_guard/copy_overlay.py",
     "benchmarks/fail_closed_guard/copy_overlay_helper.py",
     "benchmarks/fail_closed_guard/lease.py",
@@ -87,7 +89,7 @@ EXPECTED = {
     "benchmarks/memory_guard/signals.py":
         "b5a4dc351da3fc9144bcfad7a26059a849e9c5a58980c26e3c004ad817d88c53",
     "benchmarks/fail_closed_guard/proc.py":
-        "2a3c1756af427bdd5945b66245a0e6d31b2f37d2cb3e287341833d016c322cae",
+        "4abd96725b80b6e24e990940a84cfdcbd267de131b7bb7eeac080d16f743ea07",
     "benchmarks/fail_closed_guard/watchdog.py":
         "d434154db326f120d9a441ba6cf9f4df85eb34d28f80bb578cc50f923bfdbe10",
     "benchmarks/fail_closed_guard/watchdog_contract.py":
@@ -107,7 +109,9 @@ EXPECTED = {
     "benchmarks/assembler_bench/exploratory_runtime/monitor.py":
         "b0bbefa221ff092acf33021b0203f2b07a912c250fc0893e8fdd59dad642293c",
     "benchmarks/fail_closed_guard/build.py":
-        "edf6585f84f919db6d677e34a4597dc57e9dcc6d2d77ab06e81ee6c33c9c80dd",
+        "c7dfaeb37b2c3c3c80b642d0e1482bebef73ad014acae00db4a5c23c532557ae",
+    "benchmarks/fail_closed_guard/tree.py":
+        "ca20565b4c82ed13e22730b7d4716b1667419c26c981732e155dda2590b77c7d",
     "benchmarks/fail_closed_guard/copy_overlay.py":
         "f59049e5c0a8dd3e042bd723ffbeb3caaba2af386b7158016bf160824300da31",
     "benchmarks/fail_closed_guard/copy_overlay_helper.py":

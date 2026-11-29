@@ -461,7 +461,7 @@ class GuardPinAndDigestTests(unittest.TestCase):
         guard = guard_source.verify()
         self.assertEqual(record["guard_commit"], guard_source.GUARD_COMMIT)
         self.assertEqual(record["guard_commit"],
-                         "165a86b38c0bc29b4f8e0281a39ca59b909a6563")
+                         "678ee5c5b9f4898041346ff51250ada7d73917d0")
         self.assertEqual(record["guard_control_source_sha256"],
                          guard_source.CONTROL_RETRY_SHA256)
         self.assertEqual(record["guard_control_source_sha256"],
@@ -479,7 +479,7 @@ class GuardPinAndDigestTests(unittest.TestCase):
             self.assertIn(path, record["guard_stack_sha256"])
         for path in guard_source.WATCHDOG:
             self.assertIn(path, record["guard_stack_sha256"])
-        self.assertEqual(len(record["guard_stack_sha256"]), 19)
+        self.assertEqual(len(record["guard_stack_sha256"]), 20)
         with patch.object(guard_source, "EXPECTED",
                           {guard_source.RESERVE_SOURCE: "0" * 64}):
             with self.assertRaisesRegex(ValueError, "drift"):

@@ -77,12 +77,12 @@ class GuardSourceIdentityTests(unittest.TestCase):
         self.assertEqual(manifest["schema"], guard_source.IDENTITY_SCHEMA)
         self.assertEqual(manifest["source_commit"], guard_source.DEPLOYED_HEAD)
         self.assertEqual(manifest["sources"], dict(guard_source.EXPECTED))
-        self.assertEqual(len(guard_source.EXPECTED), 19)
+        self.assertEqual(len(guard_source.EXPECTED), 20)
 
     def test_no_self_referential_commit_pin(self):
         self.assertFalse(hasattr(guard_source, "CONTROL_HEAD"))
         self.assertEqual(guard_source.DEPLOYED_HEAD,
-                         "165a86b38c0bc29b4f8e0281a39ca59b909a6563")
+                         "678ee5c5b9f4898041346ff51250ada7d73917d0")
 
     def test_staged_git_checkout_head_is_checked(self):
         _init_git(self.deployed)
@@ -148,6 +148,32 @@ class GuardSourceIdentityTests(unittest.TestCase):
         target.write_bytes(target.read_bytes() + b"\n# drift\n")
         with self.assertRaisesRegex(ValueError, "control PX guard source drift"):
             guard_source.verify_control(self.control, identity_root=self.identity_root)
+
+    def test_exit_race_module_drift_fails_closed(self):
+        """Each adopted guard module is byte-bound; any drift is rejected."""
+        for name in ("benchmarks/fail_closed_guard/proc.py",
+                     "benchmarks/fail_closed_guard/tree.py",
+                     "benchmarks/fail_closed_guard/build.py"):
+            with self.subTest(module=name):
+                target = self.deployed / name
+                original = target.read_bytes()
+                try:
+                    target.write_bytes(original + b"\n# drift\n")
+                    with self.assertRaisesRegex(ValueError,
+                                                "deployed PX guard source drift"):
+                        guard_source.verify_deployment(self.deployed)
+                finally:
+                    target.write_bytes(original)
+        self.assertEqual(guard_source.verify_deployment(self.deployed)["kind"],
+                         "staged_deployment_bytes")
+
+    def test_tree_module_is_in_reviewed_digest_chain(self):
+        name = "benchmarks/fail_closed_guard/tree.py"
+        self.assertIn(name, guard_source.WATCHDOG)
+        self.assertEqual(guard_source.EXPECTED[name],
+                         "ca20565b4c82ed13e22730b7d4716b1667419c26c981732e155dda2590b77c7d")
+        manifest = json.loads(CANONICAL_MANIFEST.read_bytes())
+        self.assertEqual(manifest["sources"][name], guard_source.EXPECTED[name])
 
     def test_both_identities_verified(self):
         with patch.object(guard_source, "root", return_value=self.identity_root):

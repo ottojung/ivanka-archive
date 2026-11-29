@@ -1,5 +1,6 @@
 """Namespace-complete membership and conservative RSS summation."""
 from .errors import GuardExceeded
+from .proc import EXIT_STATES
 
 
 def descendants(table, root):
@@ -41,9 +42,31 @@ def members(table, anchor_pid, finger=None):
     return group
 
 
-def rss_bytes(table, pids):
-    """Conservative sum: one unreadable/null RSS makes the whole sample null."""
-    values = [table[pid].get("rss") for pid in pids if pid in table]
-    if not values or any(value is None for value in values):
+def rss_bytes(table, pids, *, allow_exited=False):
+    """Conservative sum: one unreadable/null RSS makes the whole sample null.
+
+    ``allow_exited`` is for the build-only launcher-tree sampler. A child that
+    exited between the ``stat`` and ``status`` reads can leave a readable
+    structural record with a null VmRSS. It is skipped only when two stat reads
+    proved the exact same PID starttime and a final Z/X/x state. A missing
+    table entry, PID mismatch, missing starttime, live unreadable VmRSS or any
+    pilot sample still raises ``measurement_unavailable``.
+    """
+    values = []
+    for pid in pids:
+        # The caller derived pids from this same snapshot table. A missing
+        # entry is a lost observation, never a zero-byte process.
+        record = table.get(pid)
+        if record is None or record.get("pid") != pid:
+            raise GuardExceeded("measurement_unavailable")
+        value = record.get("rss")
+        if value is None:
+            if (allow_exited and record.get("exit_proven") is True
+                    and record.get("starttime") is not None
+                    and record.get("state") in EXIT_STATES):
+                continue
+            raise GuardExceeded("measurement_unavailable")
+        values.append(value)
+    if not values:
         raise GuardExceeded("measurement_unavailable")
     return sum(values)
