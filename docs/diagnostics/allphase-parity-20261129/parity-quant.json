@@ -1,0 +1,49 @@
+{
+  "target": "read-derived dominant contig from prior default A/B (pcr_jackpot-s002.B.fa)",
+  "contig_length": 274,
+  "original": {
+    "step2": {
+      "contig_positions": 244,
+      "coverage": 120,
+      "covered_fraction": 0.4918,
+      "pairs_with_support": 1483
+    },
+    "step1": {
+      "contig_positions": 244,
+      "coverage": 228,
+      "covered_fraction": 0.9344,
+      "pairs_with_support": 1483
+    }
+  },
+  "exact_substring_pairs": 365,
+  "even_start_pairs": 365,
+  "odd_start_pairs": 0,
+  "same_start_even": {
+    "step2": {
+      "contig_positions": 244,
+      "coverage": 60,
+      "covered_fraction": 0.2459,
+      "pairs_with_support": 365
+    },
+    "step1": {
+      "contig_positions": 244,
+      "coverage": 120,
+      "covered_fraction": 0.4918,
+      "pairs_with_support": 365
+    }
+  },
+  "same_start_odd": {
+    "step2": {
+      "contig_positions": 244,
+      "coverage": 0,
+      "covered_fraction": 0.0,
+      "pairs_with_support": 0
+    },
+    "step1": {
+      "contig_positions": 244,
+      "coverage": 0,
+      "covered_fraction": 0.0,
+      "pairs_with_support": 0
+    }
+  }
+}

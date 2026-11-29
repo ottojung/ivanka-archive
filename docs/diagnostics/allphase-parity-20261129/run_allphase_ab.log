@@ -1,0 +1,47 @@
+pcr_jackpot-s001 B raw 0 sec 0.156 contigs 1 None
+pcr_jackpot-s001 D raw 0 sec 0.204 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=9 limit=16
+pcr_jackpot-s001 A raw 0 sec 0.305 contigs 3 IVANKA_NATIVE_FRAGMENT_TOTAL added=9 limit=16
+pcr_jackpot-s002 D raw 0 sec 0.183 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=5 limit=16
+pcr_jackpot-s002 A raw 0 sec 0.262 contigs 2 IVANKA_NATIVE_FRAGMENT_TOTAL added=5 limit=16
+pcr_jackpot-s002 B raw 0 sec 0.162 contigs 1 None
+pcr_jackpot-s003 A raw 0 sec 0.262 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=8 limit=16
+pcr_jackpot-s003 B raw 0 sec 0.147 contigs 1 None
+pcr_jackpot-s003 D raw 0 sec 0.19 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=8 limit=16
+pcr_jackpot-s004 B raw 0 sec 0.149 contigs 1 None
+pcr_jackpot-s004 D raw 0 sec 0.187 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=7 limit=16
+pcr_jackpot-s004 A raw 0 sec 0.273 contigs 2 IVANKA_NATIVE_FRAGMENT_TOTAL added=7 limit=16
+pcr_jackpot-s012 D raw 0 sec 0.192 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=7 limit=16
+pcr_jackpot-s012 A raw 0 sec 0.273 contigs 3 IVANKA_NATIVE_FRAGMENT_TOTAL added=7 limit=16
+pcr_jackpot-s012 B raw 0 sec 0.164 contigs 1 None
+pcr_jackpot-s015 A raw 0 sec 0.294 contigs 2 IVANKA_NATIVE_FRAGMENT_TOTAL added=9 limit=16
+pcr_jackpot-s015 B raw 0 sec 0.153 contigs 1 None
+pcr_jackpot-s015 D raw 0 sec 0.229 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=9 limit=16
+clonal-s000 B raw 0 sec 1.098 contigs 1 None
+clonal-s000 D raw 0 sec 1.128 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+clonal-s000 A raw 0 sec 1.188 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+clonal-s001 D raw 0 sec 1.073 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+clonal-s001 A raw 0 sec 1.145 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+clonal-s001 B raw 0 sec 1.07 contigs 1 None
+minority_30pct-s000 A raw 0 sec 1.157 contigs 2 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+minority_30pct-s000 B raw 0 sec 1.039 contigs 2 None
+minority_30pct-s000 D raw 0 sec 1.049 contigs 2 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+trace_below_guard B raw 0 sec 0.025 contigs 1 None
+trace_below_guard D raw 0 sec 0.028 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+trace_below_guard A raw 0 sec 0.041 contigs 1 IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16
+{
+  "B": {
+    "mean_seconds": 0.4163,
+    "median_seconds": 0.159,
+    "mean_peak_rss_kb": 21875.2
+  },
+  "D": {
+    "mean_seconds": 0.4463,
+    "median_seconds": 0.198,
+    "mean_peak_rss_kb": 22289.2
+  },
+  "A": {
+    "mean_seconds": 0.52,
+    "median_seconds": 0.2835,
+    "mean_peak_rss_kb": 22350
+  }
+}

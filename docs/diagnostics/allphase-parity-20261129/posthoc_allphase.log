@@ -1,0 +1,21 @@
+{
+  "schema": "ivanka-x0k-allphase-posthoc-v1",
+  "not_qualification": true,
+  "note": "Truth opened only after all 30 outputs fixed; diagnostic only.",
+  "means": {
+    "B": 0.1043,
+    "D": 0.1043,
+    "A": 0.1882
+  },
+  "improved_A_vs_D": 5,
+  "regressed_A_vs_D": 0,
+  "improved_A_vs_B": 5,
+  "regressed_A_vs_B": 0,
+  "all_A_contig_kmers_read_supported": true
+}
+pcr_jackpot-s001 contigs 1 1 3 truth31 0.1287 0.1287 0.2963
+pcr_jackpot-s002 contigs 1 1 2 truth31 0.0734 0.0734 0.112
+pcr_jackpot-s003 contigs 1 1 1 truth31 0.0704 0.0704 0.0704
+pcr_jackpot-s004 contigs 1 1 2 truth31 0.1054 0.1054 0.1878
+pcr_jackpot-s012 contigs 1 1 3 truth31 0.1282 0.1282 0.2169
+pcr_jackpot-s015 contigs 1 1 2 truth31 0.1194 0.1194 0.2458
