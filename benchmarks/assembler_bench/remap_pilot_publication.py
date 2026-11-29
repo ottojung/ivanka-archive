@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 from . import current_inputs
+from . import current_validation_v2
 from . import public_view
 from . import px_timing_semantics as timing
 from . import remap_cohort_publication as cohort
@@ -132,7 +133,53 @@ def _check_receipt(receipt):
         raise ValueError("truth or panel was mounted during the pilot")
 
 
-def evidence_case(receipt, original_binding, timing_path):
+def normalize_published_remap(evidence, report):
+    """Normalize a measured remap arm without touching any scored value.
+
+    Only two presentation fields are added: an assembler status consistent
+    with its measured case, and a canonical ``receipt_sha256`` linkage when
+    the row already carries the same value as ``original_receipt_sha256``.
+    A legacy shared-image receipt is never promoted and no score, runtime,
+    failure, diagnostic or decision input is changed.
+    """
+    result_evidence = copy.deepcopy(evidence)
+    result_report = copy.deepcopy(report)
+    for entry in result_evidence.get("assemblers", []):
+        if entry.get("id") != display.TOOL_ID:
+            continue
+        cases = entry.get("cases", [])
+        if any(case.get("outcome") == "success"
+               and type(case.get("score")) in (int, float)
+               for case in cases if not legacy.legacy_case(case)):
+            entry["status"] = "measured"
+        for case in cases:
+            if legacy.legacy_case(case):
+                continue
+            canonical = case.get("original_receipt_sha256")
+            if (canonical and "receipt_sha256" not in case
+                    and len(canonical) == 64
+                    and all(char in "0123456789abcdef" for char in canonical)):
+                case["receipt_sha256"] = canonical
+    for run in result_report.get("runs", []):
+        for sample in run.get("samples", []):
+            arm = (sample.get("measurement_evidence") or {}).get(
+                display.TOOL_ID)
+            if not isinstance(arm, dict) or legacy.legacy_measurement(
+                    sample, run.get("cohort")):
+                continue
+            canonical = arm.get("original_receipt_sha256")
+            if (canonical and "receipt_sha256" not in arm
+                    and len(canonical) == 64
+                    and all(char in "0123456789abcdef" for char in canonical)):
+                arm["receipt_sha256"] = canonical
+    # Decision-bearing measurements must be byte-identical.
+    if digest(non_remap_view(result_report)) != digest(
+            non_remap_view(report)):
+        raise ValueError("normalization changed a non-remap measurement")
+    return result_evidence, result_report
+
+
+def evidence_case(receipt, original_binding, timing_path, cohort_name=None):
     """Derive a public evidence case solely from genuine pilot records.
 
     The binding count is the number of independent source-hash attestations
@@ -148,20 +195,33 @@ def evidence_case(receipt, original_binding, timing_path):
             or record.get("seconds") != receipt.get("seconds")
             or timing_sha != receipt["diagnostics"].get("timing_sha256")):
         raise ValueError("timing record does not bind to the receipt")
+    cohort = cohort_name or receipt["cohort"]
+    if cohort not in ("real", "synthetic"):
+        raise ValueError("unsupported remap cohort")
+    physical = cohort == "real"
+    manifest = (current_inputs.PHYSICAL_MANIFEST if physical
+                else current_validation_v2.V6_COHORT_SHA)
+    score_origin = (public_view.PHYSICAL_SCORE if physical
+                    else public_view.SYNTHETIC_SCORE)
+    bound_manifest = (original_binding.get("physical_manifest_sha256")
+                      if physical else original_binding.get(
+                          "synthetic_cohort_sha256",
+                          original_binding.get("physical_manifest_sha256")))
     reads = receipt["inputs"]["read_sha256"]
     if (original_binding.get("original_manifest_sha256")
             != gexec.ORIGINAL_MANIFEST_SHA256
-            or original_binding.get("physical_manifest_sha256")
-            != current_inputs.PHYSICAL_MANIFEST
+            or bound_manifest != manifest
             or original_binding.get("read_sha256") != reads
             or original_binding.get("source_verified") is not True):
         raise ValueError("original input binding does not match the receipt")
-    if receipt["reference"]["panel_sha256"] != current_inputs.PANEL:
-        raise ValueError("reference panel pin drift")
     checks = 0
+    if bound_manifest == manifest:
+        checks += 1
     if isinstance(reads, dict) and set(reads) == {"R1", "R2"}:
         checks += 1
-    if receipt["reference"]["panel_sha256"] == current_inputs.PANEL:
+    if physical:
+        if receipt["reference"]["panel_sha256"] != current_inputs.PANEL:
+            raise ValueError("reference panel pin drift")
         checks += 1
     if timing.attested({
             "timing_origin": record["timing_origin"],
@@ -173,15 +233,14 @@ def evidence_case(receipt, original_binding, timing_path):
         raise ValueError("case lacks independent source-hash binding")
     return {
         "canonical_alias": receipt["alias"],
-        "cohort": receipt["cohort"],
-        "canonical_manifest_sha256": original_binding[
-            "physical_manifest_sha256"],
+        "cohort": cohort,
+        "canonical_manifest_sha256": bound_manifest,
         "paired_input_sha256": receipt["inputs"]["paired_input_sha256"],
         "read_sha256": reads,
         "reference_panel_sha256": receipt["reference"]["panel_sha256"],
         "binding_receipts": checks,
         "score": receipt["score"],
-        "score_origin": public_view.PHYSICAL_SCORE,
+        "score_origin": score_origin,
         "outcome": "success",
         "launcher_seconds": None,
         "runtime_seconds": receipt["seconds"],

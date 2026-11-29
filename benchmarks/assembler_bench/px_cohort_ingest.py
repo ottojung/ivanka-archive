@@ -617,6 +617,11 @@ def ingest(report, evidence, root, real_data, registry_path=None,
         if not reconcile_case(cases, case, root, receipt):
             continue
         added.append((tool, case["cohort"], case["canonical_alias"]))
+    # Keep the remap arm's public status and canonical receipt linkage
+    # consistent with its measured case on every regeneration. This adds no
+    # measurement and never promotes a legacy shared-image receipt.
+    from .remap_pilot_publication import normalize_published_remap
+    result, _ = normalize_published_remap(result, report)
     assert_clean_object(result)
     merged, joined = merge_evidence(report, result)
     return result, merged, added, joined

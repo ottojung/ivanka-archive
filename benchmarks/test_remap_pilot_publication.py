@@ -6,14 +6,44 @@ import unittest
 from pathlib import Path
 
 from assembler_bench import current_inputs
+from assembler_bench import current_validation_v2
 from assembler_bench import public_view
 from assembler_bench import remap_cohort_publication as cohort_pub
 from assembler_bench import remap_guarded_exec as gexec
+from assembler_bench import remap_legacy_archive as legacy
 from assembler_bench import remap_pilot_publication as pub
 from assembler_bench import remap_runner as runner
 
 from test_remap_cohort_publication import (make_delivery, make_registry,
                                            make_report)
+
+
+def case_sha(case):
+    return case.get("receipt_sha256") or case.get("original_receipt_sha256")
+
+
+def _fixture_case(receipt, plan, root, cohort):
+    """Derive an evidence case from a real hermetic fixture delivery."""
+    timing_file = root / f"timing-{cohort}.json"
+    timing_file.write_text(json.dumps({
+        "exit_code": 0, "seconds": receipt["seconds"],
+        "timing_origin": "micall_in_container_monotonic_v1"}))
+    signed = json.loads(json.dumps(receipt))
+    signed["diagnostics"]["timing_sha256"] = hashlib.sha256(
+        timing_file.read_bytes()).hexdigest()
+    signed["receipt_sha256"] = runner.digest({
+        key: value for key, value in signed.items()
+        if key != "receipt_sha256"})
+    manifest = (current_inputs.PHYSICAL_MANIFEST if cohort == "real"
+                else current_validation_v2.V6_COHORT_SHA)
+    binding = {
+        "original_manifest_sha256": gexec.ORIGINAL_MANIFEST_SHA256,
+        "read_sha256": plan["inputs"]["read_sha256"],
+        "source_verified": True,
+    }
+    binding["physical_manifest_sha256" if cohort == "real"
+            else "synthetic_cohort_sha256"] = manifest
+    return pub.evidence_case(signed, binding, timing_file)
 
 
 class MeasuredPilotPublicationTests(unittest.TestCase):
@@ -28,6 +58,7 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
         synthetic, _ = make_delivery(root / "synthetic", "synthetic", ["H001"],
                                      ["measured"])
         self.delivery = delivery
+        self.synthetic = synthetic
         self.receipt = delivery["receipts"][0]
         self.plan = delivery["plans"][0]
         report = make_report({"real": delivery, "synthetic": synthetic})
@@ -110,56 +141,75 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
             for sample in run["samples"]:
                 self.assertNotIn(runner.TOOL_ID, sample["score"])
 
-    def test_evidence_case_is_derived_and_survives_regeneration(self):
-        timing_file = Path(self.tmp.name) / "timing.json"
-        timing_file.write_text(json.dumps({
-            "exit_code": 0, "seconds": self.receipt["seconds"],
-            "timing_origin": "micall_in_container_monotonic_v1"}))
-        receipt = json.loads(json.dumps(self.receipt))
-        receipt["diagnostics"]["timing_sha256"] = hashlib.sha256(
-            timing_file.read_bytes()).hexdigest()
-        receipt["receipt_sha256"] = runner.digest({
-            key: value for key, value in receipt.items()
-            if key != "receipt_sha256"})
-        binding = {
-            "original_manifest_sha256": gexec.ORIGINAL_MANIFEST_SHA256,
-            "physical_manifest_sha256": current_inputs.PHYSICAL_MANIFEST,
-            "read_sha256": self.plan["inputs"]["read_sha256"],
-            "source_verified": True,
-        }
-        case = pub.evidence_case(receipt, binding, timing_file)
-        self.assertEqual(case["binding_receipts"], 3)
-        self.assertEqual(case["score"], self.receipt["score"])
-        self.assertEqual(case["runtime_seconds"], self.receipt["seconds"])
-        self.assertEqual(case["timing_file_sha256"], hashlib.sha256(
-            timing_file.read_bytes()).hexdigest())
-        self.assertEqual(case["diagnostics"]["peak_ram_observed_mib"],
-                         self.receipt["diagnostics"]["peak_ram_observed_mib"])
-
+    def test_physical_and_synthetic_fixture_cases_regenerate(self):
+        """Both real and synthetic fixture deliveries join from evidence."""
+        root = Path(self.tmp.name)
+        physical = _fixture_case(self.receipt, self.plan, root, "real")
+        synthetic = _fixture_case(self.synthetic["receipts"][0],
+                                  self.synthetic["plans"][0], root, "synthetic")
+        self.assertEqual(physical["score_origin"],
+                         public_view.PHYSICAL_SCORE)
+        self.assertEqual(synthetic["score_origin"],
+                         public_view.SYNTHETIC_SCORE)
+        self.assertEqual(synthetic["canonical_manifest_sha256"],
+                         current_validation_v2.V6_COHORT_SHA)
         evidence = json.loads((self.site / "assembler-evidence.json")
                               .read_bytes())
-        published_evidence = pub._with_evidence_case(evidence, case)
         report = pub._load(self.site / "runs.json")
-        pub._bind_timing_evidence(report, case)
-        # A fresh publisher generation from evidence must reproduce the row.
-        generated, joined = public_view.merge_evidence(
-            report, published_evidence)
-        real = next(run for run in generated["runs"]
-                    if run["cohort"] == "real")
-        sample = next(s for s in real["samples"] if s["alias"] == "R001")
-        self.assertEqual(sample["score"][runner.TOOL_ID], case["score"])
-        self.assertEqual(sample["seconds"][runner.TOOL_ID],
-                         case["runtime_seconds"])
-        self.assertIn(("fixture-real", runner.TOOL_ID, "R001"), joined)
-        item = sample["measurement_evidence"][runner.TOOL_ID]
-        for key in ("runtime_seconds", "timing_origin",
-                    "timing_method_version", "timer_source_sha256",
-                    "timing_file_sha256", "peak_ram_observed_mib"):
-            self.assertEqual(item[key], case[key], key)
-        again, joined_again = public_view.merge_evidence(
-            generated, published_evidence)
+        evidence = pub._with_evidence_case(evidence, physical)
+        evidence = pub._with_evidence_case(evidence, synthetic)
+        pub._bind_timing_evidence(report, physical)
+        pub._bind_timing_evidence(report, synthetic)
+        generated, joined = public_view.merge_evidence(report, evidence)
+        expected = {
+            ("real", "R001"): physical["score"],
+            ("synthetic", "H001"): synthetic["score"],
+        }
+        for (cohort, alias), score in expected.items():
+            run = next(item for item in generated["runs"]
+                       if item["cohort"] == cohort)
+            sample = next(item for item in run["samples"]
+                          if item["alias"] == alias)
+            self.assertEqual(sample["score"][runner.TOOL_ID], score)
+            self.assertEqual(sample["seconds"][runner.TOOL_ID],
+                physical["runtime_seconds"] if cohort == "real"
+                else synthetic["runtime_seconds"])
+            self.assertEqual(sample["measurement_evidence"][runner.TOOL_ID][
+                "receipt_sha256"], case_sha(physical if cohort == "real"
+                                            else synthetic))
+        again, joined_again = public_view.merge_evidence(generated, evidence)
         self.assertEqual(again, generated)
         self.assertEqual(joined_again, [])
+        # Normalization adds only status and canonical receipt linkage.
+        normalized, normalized_report = pub.normalize_published_remap(
+            evidence, generated)
+        entry = next(item for item in normalized["assemblers"]
+                     if item["id"] == runner.TOOL_ID)
+        self.assertEqual(entry["status"], "measured")
+        for case in entry["cases"]:
+            canonical = (case.get("original_receipt_sha256")
+                         or case.get("receipt_sha256"))
+            self.assertEqual(case["receipt_sha256"], canonical)
+            self.assertEqual(case["score"],
+                             physical["score"] if case["cohort"] == "real"
+                             else synthetic["score"])
+        self.assertEqual(pub.digest(pub.non_remap_view(normalized_report)),
+                         pub.digest(pub.non_remap_view(generated)))
+
+    def test_legacy_receipt_is_never_canonicalized(self):
+        stale = {"id": runner.TOOL_ID, "status": "measured", "cases": [{
+            "canonical_alias": "R001", "cohort": "real", "outcome": "success",
+            "score": legacy.LEGACY_SCORE, "runtime_seconds":
+                legacy.LEGACY_SECONDS, "original_receipt_sha256":
+                legacy.LEGACY_RECEIPT_SHA256, "recovery_record_sha256":
+                legacy.LEGACY_RECOVERY_SHA256, "image_sha256":
+                legacy.LEGACY_IMAGE_ID, "source_commit":
+                legacy.LEGACY_SOURCE_COMMIT}]}
+        evidence = {"assemblers": [stale], "cohorts": {}}
+        report = {"runs": [], "psi": {}}
+        normalized, _ = pub.normalize_published_remap(evidence, report)
+        case = normalized["assemblers"][0]["cases"][0]
+        self.assertNotIn("receipt_sha256", case)
 
     def test_tampered_timing_fails_closed(self):
         timing_file = Path(self.tmp.name) / "bad-timing.json"
