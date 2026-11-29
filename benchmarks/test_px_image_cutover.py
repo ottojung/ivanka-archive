@@ -134,6 +134,39 @@ class CheckpointReconciliationTests(unittest.TestCase):
             sched.checkpoint_path(self.root),
             self.root / "backup/checkpoint.json"), self.previous_digest)
 
+    def test_interrupted_checkpoint_backup_leaves_no_truncated_backup(self):
+        checkpoint = sched.checkpoint_path(self.root)
+        original = checkpoint.read_bytes()
+        backup = self.root / "backup" / "checkpoint.json"
+
+        def fail(*args, **kwargs):
+            raise OSError("simulated interruption before os.replace")
+
+        with patch.object(cutover.os, "replace", side_effect=fail):
+            with self.assertRaises(OSError):
+                cutover.reconcile_checkpoint(
+                    self.root, self.promoted, None, backup,
+                    active_registry=self.active, build=self.build)
+        # Both the backup and the checkpoint are published via os.replace; an
+        # interruption before that rename leaves neither truncated nor a backup
+        # written in place.
+        self.assertEqual(checkpoint.read_bytes(), original)
+        self.assertFalse(backup.exists())
+        self.assertEqual(list(backup.parent.glob(".*cutover-*")), [])
+
+    def test_tampered_checkpoint_backup_fails_closed_on_restore(self):
+        checkpoint = sched.checkpoint_path(self.root)
+        backup = self.root / "backup" / "checkpoint.json"
+        result = cutover.reconcile_checkpoint(
+            self.root, self.promoted, None, backup,
+            active_registry=self.active, build=self.build)
+        rebound = checkpoint.read_bytes()
+        backup.write_bytes(b"tampered" + backup.read_bytes())
+        with self.assertRaisesRegex(ValueError, "backup digest drift"):
+            cutover.restore_from_backup(checkpoint, backup,
+                                        result["backup_sha256"])
+        self.assertEqual(checkpoint.read_bytes(), rebound)
+
     def test_stale_checkpoint_plan_fails_closed(self):
         write_json(sched.checkpoint_path(self.root), {
             "schema": sched.CHECKPOINT_SCHEMA, "plan_sha256": "b" * 64,

@@ -139,8 +139,7 @@ def reconcile_checkpoint(root, registry, source, backup, *, active_registry,
     if not set(completed) <= known:
         raise ValueError("checkpoint completed receipt no longer known")
     backup = Path(backup)
-    backup.parent.mkdir(parents=True, exist_ok=True)
-    backup.write_bytes(path.read_bytes())
+    atomic_write_bytes(backup, path.read_bytes())
     state = {"schema": sched.CHECKPOINT_SCHEMA,
              "plan_sha256": new_digest, "completed": completed}
     atomic_json(path, state)
