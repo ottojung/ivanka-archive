@@ -1,4 +1,7 @@
-use super::{index, island, ranking, rolling_canonical_kmers, scoring, tiling, trimming, Reads};
+use super::{
+    detect, index, island, period, ranking, rolling_canonical_kmers, scoring, tiling, trimming,
+    windows, Reads,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -33,6 +36,7 @@ pub(super) fn reads_with(paths: &[Vec<u8>]) -> Reads {
 
 mod final_output_cases;
 mod final_output_helpers;
+mod period_cases;
 mod private_evidence_cases;
 mod ranking_cases;
 mod tiling_cases;

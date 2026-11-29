@@ -1,5 +1,7 @@
 mod breakpoint;
 mod overlap;
+pub(crate) mod period;
+pub(crate) use overlap::{detect, windows};
 mod rotate;
 mod seam;
 mod support;
@@ -10,7 +12,7 @@ mod test_variable;
 #[cfg(test)]
 mod tests;
 
-use super::{encode, Reads, K};
+pub(super) use super::{encode, rolling_canonical_kmers, Reads, K};
 const MAX_OVERLAP: usize = 512;
 const MIN_OVERLAP: usize = 256;
 

@@ -1,5 +1,6 @@
 //! Original-pair evidence selects a defensible dominant contig without references.
 mod circle;
+pub(crate) use circle::{detect, period, windows};
 mod index;
 mod island;
 mod output;
@@ -44,9 +45,8 @@ fn entries(contigs: &[Vec<u8>], reads: &Reads, anchor: usize) -> Vec<Entry> {
     let prior = ranking::monotone_best(contigs, chosen, reads);
     eprintln!(
         "IVANKA_READ_BACKED_SELECTION native {} selected [{}] covered_31mers [{}] supporting_pairs [{}] read_support_products [{}] IVANKA_FINAL_MONOTONE prior_winner=[{}]",
-        base.len(), chosen, stats.coverage[chosen], stats.pairs[chosen],
-        stats.coverage[chosen] * stats.pairs[chosen], prior
-    );
+        base.len(), chosen, stats.coverage[chosen], stats.pairs[chosen], stats.coverage[chosen] * stats.pairs[chosen], prior);
+
     for (offset, seq) in contigs[anchor..].iter().enumerate() {
         let group = std::slice::from_ref(seq);
         let extra_hits = index::build(group);
@@ -54,5 +54,6 @@ fn entries(contigs: &[Vec<u8>], reads: &Reads, anchor: usize) -> Vec<Entry> {
         let header = format!(">ivanka_private_{}", offset + 1);
         selected.extend(output::render(seq, &extra.depth[0], reads, &header));
     }
+    circle::period::emit(&mut selected, reads);
     selected
 }
