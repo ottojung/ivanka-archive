@@ -1,0 +1,40 @@
+{
+  "source": "/workspace/ivanka-synthetic-abundance15-464-20261117/pcr_jackpot-s002/reads",
+  "k": 31,
+  "components": 24,
+  "region_A_pairs": 762,
+  "region_B_pairs": 770,
+  "region_A_kmers": 1490,
+  "region_B_kmers": 1303,
+  "shared_kmers": 0,
+  "libraries": {
+    "bias_only": {
+      "A_pairs": 762,
+      "B_pairs": 0,
+      "distinct_pairs": 186,
+      "B_distinct_pairs": 0,
+      "B_share_of_distinct": 0.0,
+      "R1_sha256": "fa56044f86f29369281fa0d7682044d7ffa5ad50f27ef6b6ce7ee59f2081f4d3",
+      "R2_sha256": "c1e90ec520eb16d8e97c0f790392900dbd6ba08aad4a53bd15af1bcc894b1d91"
+    },
+    "independent": {
+      "A_pairs": 682,
+      "B_pairs": 80,
+      "distinct_pairs": 186,
+      "B_distinct_pairs": 19,
+      "B_share_of_distinct": 0.102151,
+      "R1_sha256": "9fb22025df895e82bec89d079890ce4d710dd6f249c6f545910b4b62797bd98c",
+      "R2_sha256": "e7fb371632df82245a223b64cbaef1914f0d279a5957612c372817e3215ca2bd"
+    },
+    "trace_below_guard": {
+      "A_pairs": 742,
+      "B_pairs": 20,
+      "distinct_pairs": 183,
+      "B_distinct_pairs": 1,
+      "B_share_of_distinct": 0.005464,
+      "R1_sha256": "6c84c1cb42be82fcd8a6271163b75338a6ae7a22d769358d60808241e5d23b3b",
+      "R2_sha256": "301d955262c3e2a91820ec0fc81f55fbb196e508216c2e738b1d433191ba4c3e"
+    }
+  },
+  "empty_seed_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

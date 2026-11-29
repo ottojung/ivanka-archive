@@ -1,0 +1,80 @@
+{
+  "schema": "ivanka-x0k-seeded-adversarial-v1",
+  "not_qualification": true,
+  "seed_provenance": "longest observed-read contig from bias_only base arm",
+  "truth_or_reference_to_assembler": false,
+  "results": [
+    {
+      "library": "independent",
+      "arm": "base",
+      "read_derived_seed_sha256": "1885c5a53d32951e424d86bfc9a21101aff2e876a49e0b8bccdb82d589b8db52",
+      "seed_length": 80,
+      "exit_status": 0,
+      "contigs": 7,
+      "fasta_bytes": 1300,
+      "fasta_sha256": "d433e59d138f0a544e04260cc3949f86c67003f2530877eec3a6adac8808c087",
+      "native_total_line": null,
+      "supplied_seed_protected_line": "Ivanka ranking 27 candidates by read-support density with span-favourite priority; 1 supplied seeds protected"
+    },
+    {
+      "library": "independent",
+      "arm": "candidate",
+      "read_derived_seed_sha256": "1885c5a53d32951e424d86bfc9a21101aff2e876a49e0b8bccdb82d589b8db52",
+      "seed_length": 80,
+      "exit_status": 0,
+      "contigs": 7,
+      "fasta_bytes": 1300,
+      "fasta_sha256": "d433e59d138f0a544e04260cc3949f86c67003f2530877eec3a6adac8808c087",
+      "native_total_line": "IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16",
+      "supplied_seed_protected_line": "Ivanka ranking 27 candidates by read-support density with span-favourite priority; 1 supplied seeds protected"
+    },
+    {
+      "library": "trace_below_guard",
+      "arm": "base",
+      "read_derived_seed_sha256": "1885c5a53d32951e424d86bfc9a21101aff2e876a49e0b8bccdb82d589b8db52",
+      "seed_length": 80,
+      "exit_status": 0,
+      "contigs": 6,
+      "fasta_bytes": 1020,
+      "fasta_sha256": "c1d9186c41abcfc1b0791be5236b0260d3a879e53481af2112192a2114e82d07",
+      "native_total_line": null,
+      "supplied_seed_protected_line": "Ivanka ranking 23 candidates by read-support density with span-favourite priority; 1 supplied seeds protected"
+    },
+    {
+      "library": "trace_below_guard",
+      "arm": "candidate",
+      "read_derived_seed_sha256": "1885c5a53d32951e424d86bfc9a21101aff2e876a49e0b8bccdb82d589b8db52",
+      "seed_length": 80,
+      "exit_status": 0,
+      "contigs": 6,
+      "fasta_bytes": 1020,
+      "fasta_sha256": "c1d9186c41abcfc1b0791be5236b0260d3a879e53481af2112192a2114e82d07",
+      "native_total_line": "IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16",
+      "supplied_seed_protected_line": "Ivanka ranking 23 candidates by read-support density with span-favourite priority; 1 supplied seeds protected"
+    },
+    {
+      "library": "bias_only",
+      "arm": "base",
+      "read_derived_seed_sha256": "1885c5a53d32951e424d86bfc9a21101aff2e876a49e0b8bccdb82d589b8db52",
+      "seed_length": 80,
+      "exit_status": 0,
+      "contigs": 4,
+      "fasta_bytes": 680,
+      "fasta_sha256": "fab09189f9dbb6af4e82423607287dd309f03774c6b5e51362334f8dcd19df23",
+      "native_total_line": null,
+      "supplied_seed_protected_line": "Ivanka ranking 16 candidates by read-support density with span-favourite priority; 1 supplied seeds protected"
+    },
+    {
+      "library": "bias_only",
+      "arm": "candidate",
+      "read_derived_seed_sha256": "1885c5a53d32951e424d86bfc9a21101aff2e876a49e0b8bccdb82d589b8db52",
+      "seed_length": 80,
+      "exit_status": 0,
+      "contigs": 4,
+      "fasta_bytes": 680,
+      "fasta_sha256": "fab09189f9dbb6af4e82423607287dd309f03774c6b5e51362334f8dcd19df23",
+      "native_total_line": "IVANKA_NATIVE_FRAGMENT_TOTAL added=0 limit=16",
+      "supplied_seed_protected_line": "Ivanka ranking 16 candidates by read-support density with span-favourite priority; 1 supplied seeds protected"
+    }
+  ]
+}
