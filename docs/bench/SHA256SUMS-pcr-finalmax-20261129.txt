@@ -1,0 +1,2 @@
+754aa48348f57a75ef92eca231655535e5d01c85da0fcd5c5794d2c4d416115d  p1-pcr-jackpot-finalmax-preregistered-20261129.md
+d837426ba32e181dca76a98c4d37fe77362e358f90c588311e0f78aa30e83ecd  pcr_finalmax_plan_runner.py
