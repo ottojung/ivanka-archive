@@ -357,6 +357,37 @@ class CopyOverlayTests(unittest.TestCase):
         self.assertEqual(result["exit_code"], 0)
         self.assertGreater(result["peak_rss"], 0)
 
+    def test_over_limit_live_sample_before_terminal_exit_still_kills(self):
+        self.ping()
+        live = self.table()
+        over_limit = self.table()
+        over_limit[PID]["rss"] = 2_000
+        calls = [0]
+
+        class CompletingHandle(Handle):
+            def __init__(self):
+                super().__init__(PID)
+                self.done = False
+
+            def poll(self):
+                return 0 if self.done else None
+
+        handle = CompletingHandle()
+
+        def take():
+            calls[0] += 1
+            if calls[0] <= 3:
+                return live
+            # The launcher exits immediately after a valid over-limit sample;
+            # that measurement must still be enforced.
+            handle.done = True
+            return over_limit
+
+        with self.assertRaises(GuardExceeded) as caught:
+            self.run_build(table=live, handle=handle, snapshot=take,
+                           rss_limit=1_000)
+        self.assertEqual(caught.exception.reason, "observed_rss_limit")
+
     def test_failed_measurement_finalizes_only_with_real_exit_and_absence(self):
         self.ping()
         live = self.table()
