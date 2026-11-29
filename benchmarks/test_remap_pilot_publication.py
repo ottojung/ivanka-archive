@@ -8,6 +8,7 @@ from pathlib import Path
 from assembler_bench import current_inputs
 from assembler_bench import public_view
 from assembler_bench import remap_cohort_publication as cohort_pub
+from assembler_bench import remap_guarded_exec as gexec
 from assembler_bench import remap_pilot_publication as pub
 from assembler_bench import remap_runner as runner
 
@@ -121,8 +122,7 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
             key: value for key, value in receipt.items()
             if key != "receipt_sha256"})
         binding = {
-            "original_manifest_sha256":
-                self.plan["inputs"]["canonical_manifest_sha256"],
+            "original_manifest_sha256": gexec.ORIGINAL_MANIFEST_SHA256,
             "physical_manifest_sha256": current_inputs.PHYSICAL_MANIFEST,
             "read_sha256": self.plan["inputs"]["read_sha256"],
             "source_verified": True,
@@ -138,6 +138,7 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
                               .read_bytes())
         published_evidence = pub._with_evidence_case(evidence, case)
         report = pub._load(self.site / "runs.json")
+        pub._bind_timing_evidence(report, case)
         # A fresh publisher generation from evidence must reproduce the row.
         generated, joined = public_view.merge_evidence(
             report, published_evidence)
@@ -148,6 +149,11 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
         self.assertEqual(sample["seconds"][runner.TOOL_ID],
                          case["runtime_seconds"])
         self.assertIn(("fixture-real", runner.TOOL_ID, "R001"), joined)
+        item = sample["measurement_evidence"][runner.TOOL_ID]
+        for key in ("runtime_seconds", "timing_origin",
+                    "timing_method_version", "timer_source_sha256",
+                    "timing_file_sha256", "peak_ram_observed_mib"):
+            self.assertEqual(item[key], case[key], key)
         again, joined_again = public_view.merge_evidence(
             generated, published_evidence)
         self.assertEqual(again, generated)

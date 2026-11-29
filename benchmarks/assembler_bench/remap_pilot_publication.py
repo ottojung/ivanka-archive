@@ -24,6 +24,7 @@ from . import public_view
 from . import px_timing_semantics as timing
 from . import remap_cohort_publication as cohort
 from . import remap_diagnostic as display
+from . import remap_guarded_exec as gexec
 from . import remap_legacy_archive as legacy
 from . import remap_runner as runner
 
@@ -149,7 +150,7 @@ def evidence_case(receipt, original_binding, timing_path):
         raise ValueError("timing record does not bind to the receipt")
     reads = receipt["inputs"]["read_sha256"]
     if (original_binding.get("original_manifest_sha256")
-            != receipt["inputs"]["canonical_manifest_sha256"]
+            != gexec.ORIGINAL_MANIFEST_SHA256
             or original_binding.get("physical_manifest_sha256")
             != current_inputs.PHYSICAL_MANIFEST
             or original_binding.get("read_sha256") != reads
@@ -196,6 +197,23 @@ def evidence_case(receipt, original_binding, timing_path):
         "peak_ram_observed_mib": receipt["diagnostics"][
             "peak_ram_observed_mib"],
     }
+
+
+def _bind_timing_evidence(report, case):
+    """Carry the attested timing proof into the joined remap evidence row."""
+    alias = case["canonical_alias"]
+    for run in report.get("runs", []):
+        target = ("R-" + alias if run.get("cohort") == "combined"
+                  and alias.startswith("R") else alias)
+        sample = next((item for item in run.get("samples", [])
+                       if item.get("alias") == target), None)
+        if sample is None:
+            continue
+        item = sample.setdefault("measurement_evidence", {}).setdefault(
+            display.TOOL_ID, {})
+        for key in ("runtime_seconds", *timing.PROOF_KEYS,
+                    "peak_ram_observed_mib"):
+            item[key] = case[key]
 
 
 def _with_evidence_case(evidence, case):
@@ -251,6 +269,7 @@ def prepare(*, site_data, receipts, plans, run_id, cohort_name="real",
         raise ValueError("measured publication changed a non-remap byte")
     published_evidence = evidence
     if evidence_case_data is not None:
+        _bind_timing_evidence(merged, evidence_case_data)
         published_evidence = _with_evidence_case(evidence,
                                                  evidence_case_data)
         # Prove the evidence delta is exactly the one remap case and its
@@ -310,8 +329,9 @@ def main(argv=None):
     receipts = [_load(path) for path in args.receipt]
     case = None
     if args.original_binding:
-        case = evidence_case(receipts[0], _load(args.original_binding),
-                             args.timing)
+        binding = _load(args.original_binding)
+        binding = binding.get("original_input_binding", binding)
+        case = evidence_case(receipts[0], binding, args.timing)
     artifact = prepare(
         site_data=site, receipts=receipts,
         plans=[_load(path) for path in args.plan], run_id=args.run_id,
