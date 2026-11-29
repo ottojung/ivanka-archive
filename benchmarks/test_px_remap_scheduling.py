@@ -15,6 +15,7 @@ from assembler_bench import px_cohort_scheduler as sched
 from assembler_bench import px_execution as exe
 from assembler_bench import px_remap_dispatch as dispatch
 from assembler_bench import remap_guarded_exec as gexec
+from assembler_bench import remap_runner
 from fail_closed_guard import natural_exit
 
 from benchmarks.test_remap_pilot_controller import make_plan
@@ -46,6 +47,12 @@ class DispatchWiringTests(unittest.TestCase):
             "acceptance_effect": "none",
             "expires_at_utc": 2000,
         }
+        # The hermetic fixture substitutes its own panel bytes for the frozen
+        # scoring panel; the pin check itself is proved in GrantPanelPinTests.
+        self.panel_pin = patch.object(
+            dispatch.remap_runner, "PANEL_SHA256", self.grant["panel_sha256"])
+        self.panel_pin.start()
+        self.addCleanup(self.panel_pin.stop)
         self.config = dispatch.cli.ReadinessConfig(
             storage_conf=self.root / "storage.conf")
         self.config.storage_conf.write_text(
@@ -108,6 +115,75 @@ class DispatchWiringTests(unittest.TestCase):
         self.assertEqual(written.read_bytes(), blob)
         self.assertEqual(sched.import_genuine_remap_receipt(
             self.root, arm, R001_RECEIPT).read_bytes(), blob)
+
+
+class GrantPanelPinTests(unittest.TestCase):
+    """A grant may name only the frozen scoring panel, never a work manifest."""
+
+    SCHEDULING_MANIFEST = (
+        "d976ce0ab3603a0733a58e4a435f3beb8dade25f19e3ea640dfab5525ea8562e")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.panel = self.root / "panel.json"
+        self.panel.write_bytes(b'{"cases":[]}\n')
+        self.grant = {
+            "schema": dispatch.GRANT_SCHEMA,
+            "operator": "px-remap-owner",
+            "aliases": ["R001"],
+            "cohorts": [],
+            "panel_path": str(self.panel),
+            "panel_sha256": hashlib.sha256(self.panel.read_bytes()).hexdigest(),
+            "acceptance_effect": "none",
+            "expires_at_utc": 2000,
+        }
+        self.grant_path = self.root / "remap-grant.json"
+
+    def _service(self, **kwargs):
+        self.grant_path.write_text(json.dumps(self.grant))
+        config = dispatch.cli.ReadinessConfig(
+            storage_conf=self.root / "storage.conf")
+        config.storage_conf.write_text(
+            "[storage]\ngraphroot = '/tmp/px-store'\n"
+            "runroot = '/tmp/px-run'\n")
+        return dispatch.RemapDispatch(
+            self.root, grant_path=self.grant_path, config=config,
+            clock=lambda: 1000.0, **kwargs)
+
+    def test_scheduling_manifest_is_rejected_before_any_spawn(self):
+        self.grant["panel_sha256"] = self.SCHEDULING_MANIFEST
+        called = []
+
+        def forbidden(*args, **kwargs):
+            called.append(True)
+            raise AssertionError("spawn must not run")
+
+        service = self._service(execute=forbidden)
+        with (patch.object(remap_runner, "PANEL_SHA256",
+                           "018f6ab2e28a6abbbc2ba9dbaa522a42c8c45531276530a8956489f8e21cc4a8"),
+              patch.object(dispatch.cli, "digest_file",
+                           side_effect=AssertionError("panel file read"))):
+            with self.assertRaisesRegex(ValueError, "frozen scoring panel"):
+                service._grant("R001")
+        self.assertEqual(called, [])
+
+    def test_exact_frozen_scoring_panel_pin_is_accepted(self):
+        called = []
+
+        def forbidden(*args, **kwargs):
+            called.append(True)
+            raise AssertionError("spawn must not run")
+
+        service = self._service(execute=forbidden)
+        with patch.object(remap_runner, "PANEL_SHA256",
+                          self.grant["panel_sha256"]):
+            operator, panel, expires = service._grant("R001")
+        self.assertEqual(operator, "px-remap-owner")
+        self.assertEqual(panel, self.panel)
+        self.assertEqual(expires, 2000)
+        self.assertEqual(called, [])
 
 
 class PublicPlanTests(unittest.TestCase):
