@@ -399,6 +399,49 @@ class AttemptRetentionTests(unittest.TestCase):
         self.assertEqual(len(result["eligible"]), 1)
         self.assertGreater(result["reclaimed_bytes"], 0)
 
+    def _audit_absent_startup_abort(self, ident, owner, **extra):
+        row = self._audit_startup_abort(ident, owner)
+        for key in ("cid", "teardown", "teardown_result"):
+            row.pop(key)
+        row.update(late_cid="absent", late_cid_after_reap="absent", **extra)
+        return row
+
+    def test_new_startup_audits_do_not_block_retention(self):
+        self.rows.extend([
+            {"schema": "ivanka.worker-lease.v1", "event": "spawn_failed",
+             "at_utc": 4.0, "cidfile": str(self.root / "absent.cid"),
+             "detail": "spawn failed", "lease_id": "p1-audit",
+             "owner": "agent-a"},
+            self._audit_absent_startup_abort("p1-audit", "agent-a"),
+            self._audit_absent_startup_abort("p1-other", "agent-b",
+                                             launcher_alive=False),
+        ])
+        self.write_leases()
+        leases = retention._leases(self.root)
+        self.assertEqual(list(leases), [self.lease])
+        self.assertEqual([r.get("state") for _, r in leases[self.lease]],
+                         ["active", "released"])
+        self.assertGreater(self.run_retire(True)["reclaimed_bytes"], 0)
+
+    def test_new_startup_audit_does_not_close_active_lease(self):
+        self.rows[:] = [self.rows[0], self._audit_absent_startup_abort(
+            self.lease, self.lease, launcher_alive=False)]
+        self.write_leases()
+        self.assertEqual(self.run_retire(True)["reclaimed_bytes"], 0)
+        self.assert_untouched()
+
+    def test_new_startup_audit_unrecognized_variants_fail_closed(self):
+        original = list(self.rows)
+        for extra in ({"launcher_alive": True}, {"unexpected": 1},
+                      {"state": "released"}):
+            with self.subTest(extra=extra):
+                self.rows[:] = original + [self._audit_absent_startup_abort(
+                    "p1-audit", "agent-a", **extra)]
+                self.write_leases()
+                with self.assertRaises(ValueError):
+                    retention._leases(self.root)
+        self.assert_untouched()
+
     def test_stop_retired_audit_after_close_cannot_become_close(self):
         self.rows.append(self._audit_stop_retired(
             self.lease, "foreign-owner", cid="1" * 64))

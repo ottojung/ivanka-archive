@@ -102,7 +102,28 @@ AUDIT_SHAPES = {
          "teardown_result")),
     "stop_retired": frozenset(
         ("at_utc", "cid", "event", "lease", "owner", "proof", "schema")),
+    "spawn_failed": frozenset(
+        ("at_utc", "cidfile", "detail", "event", "lease_id", "owner", "schema")),
 }
+# p1_harness._startup_abort emits these no-CID variants when the launcher
+# never spawned or its exact handle already exited. They are audit-only.
+_ABORT_ABSENT_CID = frozenset((
+    "at_utc", "cidfile", "detail", "event", "late_cid",
+    "late_cid_after_reap", "lease_id", "lease_state", "owner", "reason",
+    "schema"))
+
+
+def _known_audit_shape(event, record):
+    shape = AUDIT_SHAPES.get(event) if isinstance(event, str) else None
+    if shape is not None and frozenset(record) == shape:
+        return True
+    if event != "startup_abort":
+        return False
+    keys = frozenset(record)
+    if keys == _ABORT_ABSENT_CID:
+        return True
+    return (keys == _ABORT_ABSENT_CID | {"launcher_alive"}
+            and record["launcher_alive"] is False)
 
 
 def _owner_of(record):
@@ -125,11 +146,10 @@ def _leases(root):
                 raise ValueError("unknown worker lease schema")
             records.setdefault(lease, []).append((line, record))
             continue
-        # Only the three known state-less audit shapes may be skipped, and
-        # only when their identity fields are well formed.
+        # Only known state-less audit shapes may be skipped, and only
+        # when their identity fields are well formed.
         event = record.get("event")
-        shape = AUDIT_SHAPES.get(event) if isinstance(event, str) else None
-        if shape is None or state is not None or frozenset(record) != shape:
+        if state is not None or not _known_audit_shape(event, record):
             raise ValueError("unknown worker lease schema")
         ident = (record.get("lease") if event == "stop_retired"
                  else record.get("lease_id"))
