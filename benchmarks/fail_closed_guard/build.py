@@ -24,14 +24,21 @@ def rss(table, binding):
     # RSS observation; allowing exited children must never let the root itself
     # be skipped merely because a descendant still has a readable RSS.
     root = table.get(pid)
+    detail = tree._failure_detail(pid, root, "root")
     if (root is None or root.get("pid") != pid
             or root.get("rss") is None):
-        raise GuardExceeded("measurement_unavailable")
+        raise GuardExceeded("measurement_unavailable",
+                            measurement_detail=detail)
     # Build-only: a short-lived compiler child may exit between /proc reads.
     # Drop only same-PID records whose two stat reads prove the same starttime
     # and a Z/X/x exit; a live child with unreadable VmRSS still fails closed.
-    return tree.rss_bytes(table, tree.descendants(table, pid),
-                          allow_exited=True)
+    try:
+        return tree.rss_bytes(table, tree.descendants(table, pid),
+                              allow_exited=True, scope="member")
+    except GuardExceeded as exc:
+        if exc.measurement_detail is None:
+            exc.measurement_detail = {"scope": "member"}
+        raise
 
 
 def stop_group(binding, proc_handle, timeout=5):

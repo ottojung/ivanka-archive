@@ -77,7 +77,7 @@ class WatchdogRaceRegressions(WatchdogTests):
                     wall=self.wall, graphroot=GRAPHROOT)
         self.assertIn(blocked.exception.report["blocked"][0]["reason"],
                       ("watchdog_unavailable", "watchdog_failed", "pending_group",
-                       "unsupported_lease"))
+                       "unsupported_lease", "watchdog_unsupported_mode"))
 
     def test_armed_readiness_binds_namespace_and_pid_identity(self):
         """A foreign-namespace record cannot unblock armed admission."""

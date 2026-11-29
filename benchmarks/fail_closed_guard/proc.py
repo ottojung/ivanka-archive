@@ -40,7 +40,9 @@ def _record(entry):
     record = {"pid": pid, "ppid": None, "pgid": None,
               "starttime": None, "pid_ns": None, "cmdline_sha": None,
               "state": None, "exit_proven": False, "rss": None,
-              "cgroup": None, "structural_unavailable": False}
+              "stat_first_error": None, "stat_second_error": None,
+              "status_error": None, "cgroup": None,
+              "structural_unavailable": False}
     first = None
     try:
         first = _stat(entry)
@@ -49,17 +51,17 @@ def _record(entry):
         record["ppid"] = ppid
         record["pgid"] = pgid  # stat field 5, exact process group
         record["starttime"] = start  # stat field 22
-    except (OSError, ValueError, IndexError):
-        pass
+    except (OSError, ValueError, IndexError) as exc:
+        record["stat_first_error"] = type(exc).__name__
     try:
         record["pid_ns"] = os.stat(entry / "ns" / "pid").st_ino
-    except OSError:
-        pass
+    except OSError as exc:
+        record["pid_ns_error"] = type(exc).__name__
     try:
         record["cmdline_sha"] = hashlib.sha256(
             (entry / "cmdline").read_bytes()).hexdigest()
-    except OSError:
-        pass
+    except OSError as exc:
+        record["cmdline_error"] = type(exc).__name__
     try:
         for line in (entry / "status").read_text().splitlines():
             if line.startswith("VmRSS:"):
@@ -67,8 +69,8 @@ def _record(entry):
                 if len(parts) >= 2 and parts[1].isdigit():
                     record["rss"] = int(parts[1]) * 1024
                 break
-    except OSError:
-        pass
+    except OSError as exc:
+        record["status_error"] = type(exc).__name__
     try:
         record["cgroup"] = (entry / "cgroup").read_text().strip()
     except OSError:
@@ -82,8 +84,10 @@ def _record(entry):
             record["state"] = second[0]
             if second[3] == first[3] and record["pid"] == pid:
                 record["exit_proven"] = second[0] in EXIT_STATES
-        except (OSError, ValueError, IndexError):
-            pass
+        except (OSError, ValueError, IndexError) as exc:
+            # Diagnostic only. No error class is an exit proof; a later probe
+            # may not skip a live or ambiguous RSS observation.
+            record["stat_second_error"] = type(exc).__name__
     if any(record[key] is None for key in ("ppid", "starttime", "pid_ns")):
         record["structural_unavailable"] = True
     return record
@@ -102,6 +106,8 @@ def snapshot(root="/proc"):
             table[pid] = {"pid": pid, "ppid": None, "pgid": None,
                           "starttime": None, "pid_ns": None,
                           "cmdline_sha": None, "state": None,
-                          "exit_proven": False, "rss": None, "cgroup": None,
+                          "exit_proven": False, "rss": None,
+                          "stat_first_error": None, "stat_second_error": None,
+                          "status_error": None, "cgroup": None,
                           "structural_unavailable": True}
     return table

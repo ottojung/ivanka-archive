@@ -11,7 +11,8 @@ from fail_closed_guard.errors import GuardExceeded
 sys.path.insert(0, str(Path(__file__).parent))
 from fail_closed_guard.watchdog_contract import (  # noqa: E402
     downgrade_on_watchdog_teardown, durable_deadline,
-    require_supported_mode, require_watchdog_readiness)
+    require_supported_event, require_supported_mode,
+    require_watchdog_readiness)
 
 
 def rec(pid, start, ns):
@@ -33,21 +34,25 @@ class GenericBuildGroupTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "watchdog_unsupported_mode")
 
     def test_group_bound_generic_build_is_supervised(self):
-        lease.acquire(self.root, "builder", "build")
-        lease.bind_group(self.root, "builder", 100, 100, [10, 7],
-                         mode="build")
+        lease.acquire(self.root, "builder", "build", group_bound=True)
+        lease.bind_group(self.root, "builder", 100, 100, [10, 7, "c"],
+                         mode="build", graphroot="/own/store",
+                         storage_conf_sha256="a" * 64)
         bound = watchdog.bound_from_lease(self.root, "builder", {})
         self.assertEqual(bound["state"], "bound_group")
         self.assertEqual(bound["mode"], "build")
         self.assertEqual(bound["pid"], 100)
         self.assertEqual(bound["pgid"], 100)
 
-    def test_ungrouped_generic_build_stays_pending(self):
-        lease.acquire(self.root, "builder", "build")
-        lease.bind(self.root, "builder", 100, [10, 7])
+    def test_committed_prebind_is_pending_and_legacy_unbound_refused(self):
+        lease.acquire(self.root, "builder", "build", group_bound=True)
         bound = watchdog.bound_from_lease(self.root, "builder", {})
         self.assertEqual(bound["state"], "pending_group")
         self.assertEqual(bound["mode"], "build")
+        require_supported_event({"mode": "build", "group_bound": True})
+        with self.assertRaises(GuardExceeded):
+            require_supported_event({"mode": "build", "pid": 100,
+                                     "fingerprint": [10, 7]})
 
     def test_build_group_ignores_only_proven_exited_children(self):
         def row(pid, rss, state, exit_proven=False, ppid=1, pgid=100):

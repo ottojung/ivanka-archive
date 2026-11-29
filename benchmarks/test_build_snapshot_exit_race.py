@@ -288,7 +288,8 @@ class BuildSnapshotExitRaceTest(unittest.TestCase):
             self.assertEqual(build.rss(table, {"fingerprint": (10, 1),
                                                 "pid": 100}), 1000)
             sampled.assert_called_once_with(table, {100, 101},
-                                            allow_exited=True)
+                                            allow_exited=True,
+                                            scope="member")
         with self.assertRaises(GuardExceeded):
             tree.rss_bytes(table, tree.descendants(table, 100))
 

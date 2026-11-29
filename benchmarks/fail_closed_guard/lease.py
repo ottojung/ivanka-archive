@@ -14,6 +14,7 @@ keeps a dead controller's lease open so admission still fails closed.
 """
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -101,7 +102,8 @@ def latest(table):
     return result
 
 
-def acquire(root, ident, mode, *, owner=None, cidfile=None, cid=None):
+def acquire(root, ident, mode, *, owner=None, cidfile=None, cid=None,
+            group_bound=False):
     """Durably record ownership before any process or container is spawned.
 
     A caller that already knows the exact CID (the P1 harness binds it before
@@ -118,6 +120,8 @@ def acquire(root, ident, mode, *, owner=None, cidfile=None, cid=None):
              "state": "active", "mode": mode, "cid": cid,
              "cidfile": str(cidfile) if cidfile is not None else None,
              "pid": None, "fingerprint": None, "at_utc": time.time()}
+    if group_bound and mode == "build":
+        event["group_bound"] = True
     append(root, event)
     return event
 
@@ -154,6 +158,17 @@ def bind_group(root, ident, pid, pgid, fingerprint, *, owner=None,
     if pid <= 0 or pgid != pid or not isinstance(fingerprint, (list, tuple)) \
             or len(fingerprint) < 2:
         raise GuardExceeded("invalid_lease")
+    if mode == "build" and storage_conf_sha256 is not None:
+        if (len(fingerprint) != 3
+                or not isinstance(fingerprint[0], int)
+                or isinstance(fingerprint[0], bool) or fingerprint[0] <= 0
+                or not isinstance(fingerprint[1], int)
+                or isinstance(fingerprint[1], bool) or fingerprint[1] <= 0
+                or not isinstance(fingerprint[2], str) or not fingerprint[2]
+                or not isinstance(graphroot, str) or not graphroot
+                or not isinstance(storage_conf_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", storage_conf_sha256)):
+            raise GuardExceeded("invalid_lease")
     start = acquisition_start(root, ident)
     event = {"schema": SCHEMA, "lease": str(ident),
              "owner": str(owner or ident), "state": "active",
@@ -165,6 +180,8 @@ def bind_group(root, ident, pid, pgid, fingerprint, *, owner=None,
              "base_image": base_image, "base_layers": list(base_layers or []),
              "storage_conf_sha256": storage_conf_sha256,
              "at_utc": time.time() if start is None else start}
+    if mode == "build" and storage_conf_sha256 is not None:
+        event["group_bound"] = True
     append(root, event)
     return event
 
@@ -392,15 +409,15 @@ def require_clear(root, env, *, watchdog_path=None,
     if graphroot is not None:
         from . import watchdog_contract
         for worker, event in latest(events(root)).items():
-            if (event.get("state") == "active"
-                    and event.get("mode") not in watchdog_contract.SUPPORTED_MODES):
-                try:
-                    watchdog_contract.require_supported_mode(event.get("mode"))
-                except GuardExceeded as exc:
-                    blocked = [{"lease": worker, "reason": exc.reason,
-                                "detail": "unsupported lease under armed watchdog"}]
-                    raise OrphanLease(
-                        report(blocked, [], watchdog_required=True)) from exc
+            if event.get("state") != "active":
+                continue
+            try:
+                watchdog_contract.require_supported_event(event)
+            except GuardExceeded as exc:
+                blocked = [{"lease": worker, "reason": exc.reason,
+                            "detail": "unsupported lease under armed watchdog"}]
+                raise OrphanLease(
+                    report(blocked, [], watchdog_required=True)) from exc
     if result["blocked"]:
         raise OrphanLease(result)
     return result

@@ -10,6 +10,7 @@ listing order, and never writes a benchmark receipt.
 import json
 import math
 import os
+import re
 import time
 from pathlib import Path
 
@@ -160,8 +161,45 @@ def bound_from_lease(root, worker, env):
     state = current.get("state")
     if state in lease.CLOSED:
         return {"state": "released", "cid": current.get("cid")}
-    if state == "active" and current.get("mode") in ("copy_overlay", "build"):
-        mode = current["mode"]
+    mode = current.get("mode")
+    if state == "active" and mode == "build":
+        start = current.get("at_utc")
+        if not isinstance(start, (int, float)) or not math.isfinite(start):
+            raise GuardExceeded("invalid_lease")
+        pid, pgid = current.get("pid"), current.get("pgid")
+        finger = current.get("fingerprint")
+        graphroot = current.get("graphroot")
+        digest = current.get("storage_conf_sha256")
+        has_binding = any(value is not None
+                          for value in (pgid, finger, graphroot, digest))
+        if not has_binding:
+            if current.get("group_bound") is True:
+                return {"state": "pending_group", "mode": mode,
+                        "durable_start": start}
+            # Legacy unbound builds were never supervised by this watchdog.
+            return {"state": "unsupported"}
+        if (not current.get("group_bound")
+                and pgid is None and graphroot is None and digest is None):
+            # A legacy PID/fingerprint-only build binding stays unsupported.
+            return {"state": "unsupported"}
+        if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+                and pgid == pid
+                and isinstance(finger, (list, tuple)) and len(finger) == 3
+                and isinstance(finger[0], int) and not isinstance(finger[0], bool)
+                and finger[0] > 0
+                and isinstance(finger[1], int) and not isinstance(finger[1], bool)
+                and finger[1] > 0
+                and isinstance(finger[2], str) and finger[2]
+                and isinstance(graphroot, str) and graphroot
+                and isinstance(digest, str)
+                and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            return {"state": "bound_group", "mode": mode,
+                    "pid": pid, "pgid": pgid, "fingerprint": finger,
+                    "stable": False, "graphroot": graphroot,
+                    "durable_start": start}
+        # A committed but malformed binding is never downgraded to pending.
+        raise GuardExceeded("invalid_lease")
+    if state == "active" and mode == "copy_overlay":
         start = current.get("at_utc")
         if not isinstance(start, (int, float)) or not math.isfinite(start):
             raise GuardExceeded("invalid_lease")
@@ -174,14 +212,11 @@ def bound_from_lease(root, worker, env):
                      "stable": len(finger) == 2,
                      "graphroot": current.get("graphroot"),
                      "durable_start": start}
-            if mode == "copy_overlay":
-                bound.update({"plan_sha256": current.get("plan_sha256"),
-                              "baseline_ids": current.get("baseline_ids") or [],
-                              "base_image": current.get("base_image"),
-                              "base_layers": current.get("base_layers") or []})
+            bound.update({"plan_sha256": current.get("plan_sha256"),
+                          "baseline_ids": current.get("baseline_ids") or [],
+                          "base_image": current.get("base_image"),
+                          "base_layers": current.get("base_layers") or []})
             return bound
-        # A crash before the post-spawn group bind owns no process yet; the
-        # active lease still blocks admission until an owner reconciles it.
         return {"state": "pending_group", "mode": mode,
                 "durable_start": start}
     if state != "active" or current.get("mode") != "pilot":
@@ -711,6 +746,10 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
         bound = bound_from_lease(root, worker, pinned)
         if bound["state"] == "unsupported":
             raise GuardExceeded("unsupported_lease")
+        if (bound.get("state") == "bound_group"
+                and bound.get("mode") == "build"
+                and bound.get("graphroot") != graphroot):
+            raise GuardExceeded("watchdog_unbound")
         start = bound.get("durable_start")
         if start is None:
             raise GuardExceeded("invalid_lease")
@@ -740,7 +779,15 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
         table = take()
         observations["controller"] = observe_controller(beat, table)
         controller_live = observations["controller"].get("pid") is not None
-        if bound["state"] in ("bound", "bound_group"):
+        if bound["state"] == "pending_group":
+            if not namespace_ok or not controller_live:
+                raise GuardExceeded("binding_unavailable")
+            if wall() - start >= startup_bind_grace:
+                raise GuardExceeded("binding_unavailable")
+            observations["bound"] = {"state": "pending_group",
+                                     "durable_start": start,
+                                     "controller_pid": beat["pid"]}
+        elif bound["state"] in ("bound", "bound_group"):
             try:
                 kwargs = {}
                 if first_pid is not _UNSET:
