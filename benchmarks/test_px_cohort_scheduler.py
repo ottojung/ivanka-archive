@@ -8,10 +8,116 @@ from unittest.mock import patch
 
 from assembler_bench import exploratory_policy
 from assembler_bench import px_cohort_scheduler as sched
+from assembler_bench import remap_guarded_exec as gexec
+from assembler_bench import remap_diagnostic, remap_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "benchmarks/assembler_bench/exploratory_candidates.json"
 TOOLS = ("skesa", "minia")
+
+
+def _fixture_pins(**hashes):
+    """Patch the pinned upstream artifact hashes for a hermetic fixture."""
+    import unittest.mock as mock
+    from assembler_bench import px_cohort_scheduler as sched
+    return {name: mock.patch.object(sched, name, value)
+            for name, value in hashes.items()}
+
+
+def install_base_pins(testcase, root):
+    """Create a hermetic attestation and pin the module to its exact bytes."""
+    contract, image_id, hashes = make_base_contract(root)
+    for patcher in _fixture_pins(**hashes).values():
+        patcher.start()
+        testcase.addCleanup(patcher.stop)
+    return contract, image_id
+
+
+def make_base_contract(root, variant=None):
+    """Self-consistent hermetic SLSA base attestation + installed-source proof.
+
+    The hashes are pinned into px_cohort_scheduler by install_base_pins, so the
+    fixture exercises the real descriptor/provenance/proof logic without
+    depending on the private attestation directory.
+    """
+    import hashlib
+    from assembler_bench import remap_runner
+
+    root = Path(root)
+    manifest = root / "base-manifest.json"
+    config = root / "base-config.json"
+    att = root / "base-att-manifest.json"
+    slsa = root / "base-slsa.json"
+    proof = root / "base-installed-source-proof.json"
+    diff_ids = ["sha256:" + ("b" if variant else "a") * 64]
+    source_commit = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+    workflow_ref = ("cfe-lab/MiCall/.github/workflows/"
+                    "build-and-test.yml@refs/heads/master")
+    config.write_text(json.dumps({
+        "config": {"Labels": {"maintainer": "hermetic upstream"}},
+        "rootfs": {"diff_ids": diff_ids}}))
+    sha = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    config_digest = sha(config)
+    manifest.write_text(json.dumps({
+        "schemaVersion": 2,
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json",
+                   "digest": "sha256:" + config_digest},
+        "mediaType": "application/vnd.oci.image.manifest.v1+json"}))
+    manifest_digest = sha(manifest)
+    definition = {
+        "externalParameters": {"request": {"root": {
+            "configSource": {"path": "Dockerfile"},
+            "request": {"args": {
+                "vcs:revision": source_commit,
+                "vcs:source": "https://github.com/cfe-lab/MiCall"}}}}},
+        "internalParameters": {
+            "github_workflow_ref": workflow_ref,
+            "github_workflow_sha": source_commit}}
+    slsa.write_text(json.dumps({
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "subject": [{"digest": {"sha256": manifest_digest}}],
+        "predicate": {"buildDefinition": definition}}))
+    slsa_digest = sha(slsa)
+    att.write_text(json.dumps({
+        "subject": {"digest": "sha256:" + manifest_digest},
+        "layers": [{"mediaType": "application/vnd.in-toto+json",
+                    "digest": "sha256:" + slsa_digest}]}))
+    att_digest = sha(att)
+    proof.write_text(json.dumps({
+        "schema": "ivanka.px.remap.installed-source.v1",
+        "image_id": config_digest,
+        "oci_digest": manifest_digest,
+        "source_commit": source_commit,
+        "workflow_sha": source_commit,
+        "verification_method": "in-image-source-bytes-v1",
+        "verified_in_image": True,
+        "source_files_sha256": {
+            "sample.py": remap_runner.SAMPLE_PY_SHA256,
+            "projects.json": remap_runner.PROJECTS_JSON_SHA256}}))
+    rootfs_layers = hashlib.sha256(
+        (json.dumps(diff_ids, sort_keys=True, separators=(",", ":")) + "\n")
+        .encode()).hexdigest()
+    contract = {
+        "schema": "ivanka.px.remap.frozen-base.v1",
+        "upstream_base_image_sha256": config_digest,
+        "upstream_base_oci_digest": manifest_digest,
+        "oci_digest": manifest_digest,
+        "upstream_source_commit": source_commit,
+        "slsa_sha256": slsa_digest,
+        "attestation_manifest_sha256": att_digest,
+        "rootfs_layers_sha256": rootfs_layers,
+        "installed_source_proof_sha256": sha(proof),
+        "forbidden_image_ids": [
+            "da795bbdbfbdd3c735c59d0ee008dae1781c68268b24298235e6b2cfe50a23ad"],
+        "manifest_path": str(manifest), "config_path": str(config),
+        "attestation_manifest_path": str(att), "slsa_path": str(slsa),
+        "installed_source_proof_path": str(proof)}
+    return contract, config_digest, {
+        "REMAP_UPSTREAM_MANIFEST_SHA256": manifest_digest,
+        "REMAP_UPSTREAM_CONFIG_SHA256": config_digest,
+        "REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256": att_digest,
+        "REMAP_UPSTREAM_SLSA_SHA256": slsa_digest,
+        "REMAP_UPSTREAM_ROOTFS_LAYERS_SHA256": rootfs_layers}
 
 
 def sha(path):
@@ -206,6 +312,8 @@ class PlannerTests(unittest.TestCase):
         self.policy = patch.object(exploratory_policy, "PROVENANCE_ROOT", self.root)
         self.policy.start()
         self.addCleanup(self.policy.stop)
+        self.base_contract, self.base_image_id = install_base_pins(
+            self, self.px)
 
     def source(self):
         return sched.CohortSource(cases_for("physical", self.r1, self.r2),
@@ -261,6 +369,246 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(all(a["cohort"] == "synthetic"
                             for a in plan["pending"][396:]))
         self.assertFalse(plan["qualifying"])
+
+    def _remap_registry(self, **overrides):
+        value = {
+            "schema": remap_diagnostic.REGISTRY_SCHEMA,
+            "tool_id": remap_diagnostic.TOOL_ID,
+            "label": remap_diagnostic.LABEL,
+            "method_kind": remap_diagnostic.METHOD_KIND,
+            "de_novo": False,
+            "invocation": "micall analyze sample /reads/R1.fastq.gz /reads/R2.fastq.gz /results --all_projects",
+            "image": {"sha256": self.base_image_id,
+                      "reuse": "frozen-clinical-base"},
+            "source_commit": "a" * 40,
+            "frozen_master_commit": "a" * 40,
+            "reference_panel_sha256": "c" * 64,
+            "inputs": {"real": "d" * 64, "synthetic": "e" * 64},
+            "guard": {"max_wall_seconds": 2400, "max_rss_bytes": 4_000_000_000,
+                      "cpu_allocation": 2, "exclusive_execution_slot": True,
+                      "kernel_enforcement": False,
+                      "minimum_free_bytes": 32 * 1024 ** 3},
+            "base_contract": dict(self.base_contract),
+            "acceptance_effect": "none",
+            "enabled": True,
+        }
+        value.update(overrides)
+        return write_json(self.px / sched.REMAP_REGISTRY_NAME, value)
+
+    def _remap_receipt(self, alias, status="failed", input_sha256=None,
+                       manifest_sha256=None, image_digest=None, image_id=None):
+        receipt = {"schema": remap_runner.RECEIPT_SCHEMA, "alias": alias,
+                   "cohort": "real", "status": status,
+                   "qualification_claim": "NONE", "de_novo": False,
+                   "inputs": {"canonical_manifest_sha256":
+                              manifest_sha256 or "d" * 64,
+                              "read_sha256": input_sha256 or {}},
+                   "image": {"id": image_id or "b" * 64,
+                             "digest": image_digest or remap_runner.IMAGE_DIGEST,
+                             "reuse": "frozen-clinical-base", "rebuilt": False},
+                   "source": {"commit": "a" * 40}}
+        receipt["receipt_sha256"] = remap_runner.digest(receipt)
+        return write_json(self.px / sched.REMAP_RECEIPT_DIR / (alias + ".json"),
+                          receipt)
+
+    def test_missing_remap_arms_outrank_ordinary_px(self):
+        self._remap_registry()
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        self.assertEqual(plan["qualifying"], False)
+        self.assertNotIn(sched.REMAP_TOOL_ID, plan["tools"])
+        self.assertEqual(len(plan["remap_all_ids"]), 198)
+        self.assertEqual(plan["remap_pending"][0]["alias"], "R001")
+        pending = sched.resume(plan, self.px)
+        self.assertEqual([a["alias"] for a in pending[:3]],
+                         ["R001", "R002", "R003"])
+        self.assertEqual(pending[197]["alias"], "R198")
+        # Fake source has no per-case truth artifacts, so synthetic arms are
+        # rejected rather than queued; physical hashes are all present.
+        self.assertEqual(len(pending), 198 + 1324)
+        self.assertTrue(all(not a["alias"].startswith("H") for a in pending))
+        self.assertEqual(pending[198]["tool_id"], "skesa")
+
+    def test_remap_receipts_advance_only_past_completed_arms(self):
+        self._remap_registry()
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        for alias, status, index in (("R001", "measured", 0),
+                                     ("R002", "failed", 1)):
+            arm0 = plan["remap_arms"][index]
+            self._remap_receipt(alias, status=status,
+                                input_sha256=arm0["input_sha256"],
+                                manifest_sha256=arm0["manifest_sha256"],
+                                image_digest=arm0["image_digest"],
+                                image_id=arm0["image_sha256"])
+        pending = sched.resume(plan, self.px)
+        self.assertEqual([a["alias"] for a in pending[:2]], ["R003", "R004"])
+        arm = dict(plan["remap_arms"][0])
+        self.assertIsNotNone(sched.verify_remap_receipt(self.px, arm))
+
+    def test_genuine_shape_r001_receipt_binds_one_case_manifest(self):
+        """Actual R001 field shape: one-case manifest, not cohort manifest."""
+        arm = {"alias": "R001", "cohort": "physical",
+               "input_sha256": {
+                   "R1": "680e9daf815205f166731de6b986bce3a67a1f4a83fee5dffce6b0bb7dd41862",
+                   "R2": "95717103a1462813a1e05bda79b75e82f165976c62b8fd7d178cb69ca39f468f"},
+               "manifest_sha256": "0458bf5e59daf575203594355fac7a5f81f27a07ef80c61e43121dd201074ca8",
+               "cohort_manifest_sha256": "4478ed222b4ace8f6b1c7eaa66d338ba14c4962c00b298089f8af48837169192",
+               "source_commit": "8458f9e5d34c39a6694b1fb6a40e055d7ce89553",
+               "image_sha256": "da795bbdbfbdd3c735c59d0ee008dae1781c68268b24298235e6b2cfe50a23ad",
+               "image_digest": remap_runner.IMAGE_DIGEST}
+        receipt = {"schema": remap_runner.RECEIPT_SCHEMA, "alias": "R001",
+                   "cohort": "real", "status": "failed",
+                   "qualification_claim": "NONE", "de_novo": False,
+                   "failure_reason": "posthoc_scoring_error:ValueError",
+                   "inputs": {"canonical_manifest_sha256": arm["manifest_sha256"],
+                              "read_sha256": dict(arm["input_sha256"]),
+                              "original_input_binding": {
+                                  "schema": gexec.BINDING_SCHEMA,
+                                  "alias": "R001", "cohort": "real",
+                                  "source_verified": True,
+                                  "original_manifest_sha256":
+                                      gexec.ORIGINAL_MANIFEST_SHA256,
+                                  "read_sha256": dict(arm["input_sha256"])}},
+                   "image": {"id": arm["image_sha256"],
+                             "digest": remap_runner.IMAGE_DIGEST},
+                   "source": {"commit": arm["source_commit"]}}
+        receipt["receipt_sha256"] = remap_runner.digest(receipt)
+        path = sched.remap_receipt_path(self.px, "R001")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(receipt))
+        # Historic receipt and the misidentified old image are NOT admitted
+        # under the new independently attested base contract.
+        self.assertIsNone(sched.verify_remap_receipt(self.px, arm))
+        receipt["inputs"]["original_input_binding"]["source_verified"] = False
+        receipt["receipt_sha256"] = remap_runner.digest(
+            {k: v for k, v in receipt.items() if k != "receipt_sha256"})
+        path.write_text(json.dumps(receipt))
+        self.assertIsNone(sched.verify_remap_receipt(self.px, arm))
+        receipt["inputs"]["original_input_binding"]["source_verified"] = True
+        receipt["receipt_sha256"] = remap_runner.digest(
+            {k: v for k, v in receipt.items() if k != "receipt_sha256"})
+        # Whole-cohort manifest is NOT a valid one-case binding.
+        receipt["inputs"]["canonical_manifest_sha256"] = arm["cohort_manifest_sha256"]
+        receipt["receipt_sha256"] = remap_runner.digest(
+            {k: v for k, v in receipt.items() if k != "receipt_sha256"})
+        path.write_text(json.dumps(receipt))
+        self.assertIsNone(sched.verify_remap_receipt(self.px, arm))
+
+    def test_cli_plan_identity_matches_dispatch_run_id(self):
+        from assembler_bench import guarded_canary_launcher as launcher
+        for alias, cohort, prefix in (("R001", "real", "remap-real-"),
+                                      ("H001", "synthetic", "remap-synthetic-")):
+            case = remap_runner.Case(
+                alias=alias, cohort=cohort, r1_sha256="a" * 64,
+                r2_sha256="b" * 64, reads_dir=str(self.px),
+                attempt_dir=str(self.px), timer=str(self.px / "timer.json"),
+                cidfile=str(self.px / "cid"), storage_root=str(self.px),
+                runroot=str(self.px),
+                name=f"podman-name-remap-{alias}-token123",
+                stamp="20261128T220000Z",
+                token="token123")
+            with (patch.object(launcher, "verify_isolated_reads",
+                               return_value=None),
+                  patch.object(launcher, "assert_reference_blind",
+                               return_value=None)):
+                plan = remap_runner.plan_case(
+                    case, remap_runner.input_manifest([case]),
+                    stamp="20261128T220000Z", token="token123")
+            self.assertTrue(plan["run_id"].startswith(prefix))
+            self.assertEqual(plan["run_id"],
+                             f"{prefix}20261128t220000z-token123")
+
+    def test_r001_skip_requires_published_recovery_evidence(self):
+        # Historic evidence remains verifiable, but the founder override means
+        # R001 must be rerun under the frozen base; historic evidence does not
+        # authorize an unconditional skip.
+        self.assertTrue(sched.verified_remap_recovery("R001"))
+        self._remap_registry()
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        self.assertIn("micall-remap-physical-R001", plan["remap_all_ids"])
+        bad = json.loads(sched.SITE_EVIDENCE.read_bytes())
+        row = next(a for a in bad["assemblers"] if a.get("id") == "micall-remap")
+        case = next(c for c in row["cases"]
+                    if c.get("canonical_alias") == "R001")
+        case["recovery_record_sha256"] = "0" * 64
+        path = self.root / "altered-evidence.json"
+        path.write_text(json.dumps(bad))
+        self.assertFalse(sched.verified_remap_recovery("R001", path))
+        self.assertFalse(sched.verified_remap_recovery("R002"))
+
+    def test_old_ivanka_image_and_nonbaseline_labels_are_rejected(self):
+        self._remap_registry()
+        path = self.px / sched.REMAP_REGISTRY_NAME
+        for mutation in (
+                lambda r: (r.update(image=dict(r["image"],
+                                               sha256=sched.REMAP_OLD_IMAGE_ID)),
+                           r["base_contract"].update(
+                               upstream_base_image_sha256=sched.REMAP_OLD_IMAGE_ID)),
+                lambda r: r["base_contract"].update(oci_digest="f" * 64),
+                lambda r: r["base_contract"].update(slsa_sha256="f" * 64)):
+            self._remap_registry()
+            registry = json.loads(path.read_text())
+            mutation(registry)
+            path.write_text(json.dumps(registry))
+            plan = sched.build_plan(self.promoted_registry(), self.source(),
+                                    self.px)
+            self.assertEqual(plan["remap_arms"], [])
+
+    def test_frozen_base_contract_blocks_old_ivanka_image_and_missing_proof(self):
+        self._remap_registry()
+        path = self.px / sched.REMAP_REGISTRY_NAME
+        registry = json.loads(path.read_text())
+        registry["base_contract"]["forbidden_image_ids"] = [
+            registry["image"]["sha256"]]
+        path.write_text(json.dumps(registry))
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        self.assertEqual(plan["remap_arms"], [])
+
+        registry["base_contract"]["forbidden_image_ids"] = ["a" * 64]
+        registry.pop("base_contract")
+        path.write_text(json.dumps(registry))
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        self.assertEqual(plan["remap_arms"], [])
+
+    def test_wrong_image_fields_and_infra_failure_are_not_terminal(self):
+        self._remap_registry()
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        arm = dict(plan["remap_arms"][0])
+        path = self.px / sched.REMAP_RECEIPT_DIR / "R002.json"
+        receipt = json.loads(self._remap_receipt(
+            "R002", input_sha256=arm["input_sha256"],
+            manifest_sha256=arm["manifest_sha256"],
+            image_digest=arm["image_digest"]).read_text())
+        receipt["image"] = {"sha256": "b" * 64}
+        receipt["receipt_sha256"] = remap_runner.digest(
+            {k: v for k, v in receipt.items() if k != "receipt_sha256"})
+        path.write_text(json.dumps(receipt))
+        self.assertIsNone(sched.verify_remap_receipt(self.px, arm))
+
+        receipt = json.loads(self._remap_receipt(
+            "R002", status="failed", input_sha256=arm["input_sha256"],
+            manifest_sha256=arm["manifest_sha256"],
+            image_digest=arm["image_digest"]).read_text())
+        receipt["failure_reason"] = "missing_exit_status"
+        receipt["receipt_sha256"] = remap_runner.digest(
+            {k: v for k, v in receipt.items() if k != "receipt_sha256"})
+        path.write_text(json.dumps(receipt))
+        self.assertIsNone(sched.verify_remap_receipt(self.px, arm))
+
+    def test_blocked_or_finished_remap_falls_back_to_ordinary_px(self):
+        for registry in (self._remap_registry(enabled=False), None):
+            if registry is None:
+                (self.px / sched.REMAP_REGISTRY_NAME).write_text("{invalid")
+            plan = sched.build_plan(self.promoted_registry(), self.source(),
+                                    self.px)
+            self.assertEqual(plan["remap_pending"], [])
+            self.assertEqual(sched.resume(plan, self.px)[0]["tool_id"], "skesa")
+
+    def test_remap_checkpoint_completion_is_not_unknown(self):
+        self._remap_registry()
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        sched.write_checkpoint(self.px, plan,
+                               ["micall-remap-physical-R001"])
+        self.assertEqual(sched.resume(plan, self.px)[0]["alias"], "R001")
 
     def test_each_plan_hashes_attested_inputs_once_and_revalidates(self):
         physical = cases_for("physical", self.r1, self.r2)
@@ -462,6 +810,174 @@ class PlannerTests(unittest.TestCase):
             sched.admit_arm(registry, baseline, root, 1024**3)
         with self.assertRaisesRegex(ValueError, "reservation"):
             sched.admit_arm(registry, baseline, root, 8 * 1024**3)
+
+
+    def _contract_registry(self):
+        return {"image": {"sha256": self.base_image_id,
+                          "reuse": "frozen-clinical-base"},
+                "base_contract": json.loads(json.dumps(self.base_contract))}
+
+    def _fresh_pinned_registry(self, name):
+        """A second hermetic chain whose exact bytes become the pinned pins."""
+        root = self.root / name
+        root.mkdir()
+        contract, image_id, hashes = make_base_contract(root)
+        for key, value in hashes.items():
+            patcher = patch.object(sched, key, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return {"image": {"sha256": image_id, "reuse": "frozen-clinical-base"},
+                "base_contract": contract}
+
+    def test_synthetic_self_consistent_wrong_artifact_is_rejected(self):
+        # A complete, internally consistent chain for DIFFERENT bytes must not
+        # be admitted: only the exact independently attested artifacts count.
+        self.assertTrue(sched.validate_remap_base_contract(
+            self._contract_registry()))
+        wrong_root = self.root / "wrong-chain"
+        wrong_root.mkdir()
+        wrong_contract, wrong_id, _ = make_base_contract(wrong_root, "wrong")
+        reg = {"image": {"sha256": wrong_id, "reuse": "frozen-clinical-base"},
+               "base_contract": wrong_contract}
+        self.assertFalse(sched.validate_remap_base_contract(reg))
+        self._remap_registry()
+        path = self.px / sched.REMAP_REGISTRY_NAME
+        value = json.loads(path.read_text())
+        value["image"]["sha256"] = wrong_id
+        value["base_contract"] = wrong_contract
+        path.write_text(json.dumps(value))
+        plan = sched.build_plan(self.promoted_registry(), self.source(), self.px)
+        self.assertEqual(plan["remap_arms"], [])
+
+    def test_exact_descriptors_and_provenance_are_enforced(self):
+        # manifest.config.digest must equal the exact config hash.
+        reg = self._fresh_pinned_registry("descriptor")
+        c = reg["base_contract"]
+        p = Path(c["manifest_path"])
+        data = json.loads(p.read_text())
+        data["config"]["digest"] = "sha256:" + "f" * 64
+        p.write_text(json.dumps(data))
+        new = sha(p)
+        c.update(oci_digest=new, upstream_base_oci_digest=new)
+        with patch.object(sched, "REMAP_UPSTREAM_MANIFEST_SHA256", new):
+            self.assertFalse(sched.validate_remap_base_contract(reg))
+
+        # attestation layer must bind the exact SLSA envelope.
+        reg = self._fresh_pinned_registry("layer")
+        c = reg["base_contract"]
+        p = Path(c["attestation_manifest_path"])
+        data = json.loads(p.read_text())
+        data["layers"][0]["digest"] = "sha256:" + "f" * 64
+        p.write_text(json.dumps(data))
+        new = sha(p)
+        c["attestation_manifest_sha256"] = new
+        with patch.object(sched, "REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256", new):
+            self.assertFalse(sched.validate_remap_base_contract(reg))
+
+        # attestation subject must be the exact image manifest.
+        reg = self._fresh_pinned_registry("subject")
+        c = reg["base_contract"]
+        p = Path(c["attestation_manifest_path"])
+        data = json.loads(p.read_text())
+        data["subject"]["digest"] = "sha256:" + "f" * 64
+        p.write_text(json.dumps(data))
+        new = sha(p)
+        c["attestation_manifest_sha256"] = new
+        with patch.object(sched, "REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256", new):
+            self.assertFalse(sched.validate_remap_base_contract(reg))
+
+        # Exact source URL, workflow ref and workflow SHA from provenance.
+        for name, mutate in (
+            ("source-url", ("externalParameters", "vcs:source",
+                            "https://example.org/other/MiCall")),
+            ("workflow-ref", ("internal", "github_workflow_ref",
+                              "evil/MiCall/.github/workflows/x.yml@refs/heads/x")),
+            ("workflow-sha", ("internal", "github_workflow_sha", "f" * 40))):
+            reg = self._fresh_pinned_registry(name)
+            c = reg["base_contract"]
+            section, key, value = mutate
+            p = Path(c["slsa_path"])
+            slsa = json.loads(p.read_text())
+            definition = slsa["predicate"]["buildDefinition"]
+            if section == "externalParameters":
+                target = definition["externalParameters"]["request"]["root"][
+                    "request"]["args"]
+            else:
+                target = definition["internalParameters"]
+            target[key] = value
+            p.write_text(json.dumps(slsa))
+            new_slsa = sha(p)
+            ap = Path(c["attestation_manifest_path"])
+            att = json.loads(ap.read_text())
+            att["layers"][0]["digest"] = "sha256:" + new_slsa
+            ap.write_text(json.dumps(att))
+            new_att = sha(ap)
+            c.update(slsa_sha256=new_slsa,
+                     attestation_manifest_sha256=new_att)
+            with (patch.object(sched, "REMAP_UPSTREAM_SLSA_SHA256", new_slsa),
+                  patch.object(sched,
+                               "REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256", new_att)):
+                self.assertFalse(sched.validate_remap_base_contract(reg))
+
+    def test_symlinks_and_missing_installed_source_proof_are_rejected(self):
+        reg = self._fresh_pinned_registry("symlink")
+        c = reg["base_contract"]
+        linked = Path(c["slsa_path"]).with_name("slsa-link.json")
+        linked.symlink_to(c["slsa_path"])
+        c["slsa_path"] = str(linked)
+        self.assertFalse(sched.validate_remap_base_contract(reg))
+
+        reg = self._fresh_pinned_registry("proof-missing")
+        c = reg["base_contract"]
+        proof_hash = c["installed_source_proof_sha256"]
+        # Rootfs diff_ids identity is NOT an installed-source proof.
+        c["installed_source_proof_sha256"] = c["rootfs_layers_sha256"]
+        self.assertFalse(sched.validate_remap_base_contract(reg))
+        c["installed_source_proof_sha256"] = proof_hash
+        Path(c["installed_source_proof_path"]).unlink()
+        self.assertFalse(sched.validate_remap_base_contract(reg))
+
+    def test_real_assembler_label_namespace_is_rejected(self):
+        reg = self._fresh_pinned_registry("label")
+        c = reg["base_contract"]
+        cp = Path(c["config_path"])
+        config = json.loads(cp.read_text())
+        config["config"]["Labels"][sched.REMAP_LABEL_ASSEMBLER] = "ivanka"
+        cp.write_text(json.dumps(config))
+        cfg_sha = sha(cp)
+        mp = Path(c["manifest_path"])
+        manifest = json.loads(mp.read_text())
+        manifest["config"]["digest"] = "sha256:" + cfg_sha
+        mp.write_text(json.dumps(manifest))
+        man_sha = sha(mp)
+        sp = Path(c["slsa_path"])
+        slsa = json.loads(sp.read_text())
+        slsa["subject"][0]["digest"]["sha256"] = man_sha
+        sp.write_text(json.dumps(slsa))
+        slsa_sha = sha(sp)
+        ap = Path(c["attestation_manifest_path"])
+        att = json.loads(ap.read_text())
+        att["subject"]["digest"] = "sha256:" + man_sha
+        att["layers"][0]["digest"] = "sha256:" + slsa_sha
+        ap.write_text(json.dumps(att))
+        att_sha = sha(ap)
+        pp = Path(c["installed_source_proof_path"])
+        proof = json.loads(pp.read_text())
+        proof["image_id"] = cfg_sha
+        proof["oci_digest"] = man_sha
+        pp.write_text(json.dumps(proof))
+        proof_sha = sha(pp)
+        reg["image"]["sha256"] = cfg_sha
+        c.update(upstream_base_image_sha256=cfg_sha,
+                 upstream_base_oci_digest=man_sha, oci_digest=man_sha,
+                 slsa_sha256=slsa_sha, attestation_manifest_sha256=att_sha,
+                 installed_source_proof_sha256=proof_sha)
+        with (patch.object(sched, "REMAP_UPSTREAM_CONFIG_SHA256", cfg_sha),
+              patch.object(sched, "REMAP_UPSTREAM_MANIFEST_SHA256", man_sha),
+              patch.object(sched,
+                           "REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256", att_sha),
+              patch.object(sched, "REMAP_UPSTREAM_SLSA_SHA256", slsa_sha)):
+            self.assertFalse(sched.validate_remap_base_contract(reg))
 
 
 if __name__ == "__main__":

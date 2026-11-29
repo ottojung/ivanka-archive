@@ -22,10 +22,16 @@ while :; do
         if PYTHONPATH="$PX_CODE:$PX_CODE/benchmarks" python3 \
             -m assembler_bench.px_execution \
             --registry "$PX_REGISTRY" --root "$PX_ROOT" --check-ready --check-admission; then
-            PYTHONPATH="$PX_CODE:$PX_CODE/benchmarks" exec python3 \
-                -m assembler_bench.px_execution \
-                --registry "$PX_REGISTRY" --root "$PX_ROOT" \
+            # PX_REMAP_GRANT is set only by the coordinator at an idle boundary
+            # with an explicit bounded approval. Generic STOP still halts PX;
+            # the remap-specific STOP gates only remap arms.
+            set -- --registry "$PX_REGISTRY" --root "$PX_ROOT" \
                 --supervise --armed
+            if [ -n "${PX_REMAP_GRANT:-}" ]; then
+                set -- "$@" --remap-grant "$PX_REMAP_GRANT"
+            fi
+            PYTHONPATH="$PX_CODE:$PX_CODE/benchmarks" exec python3 \
+                -m assembler_bench.px_execution "$@"
         fi
         echo "PX images, handoffs, or disk admission not ready; deferring 60s" >&2
     else

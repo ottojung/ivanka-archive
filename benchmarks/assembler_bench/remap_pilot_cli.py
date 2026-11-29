@@ -575,7 +575,8 @@ def _ensure_timer_script(attempt_dir) -> Path:
 def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
                    operator, authorization_file, watchdog_checker_file,
                    panel_path, config=None, probes=None, snapshot=None,
-                   clock=None, execute=None) -> dict:
+                   clock=None, execute=None, truth_manifest=None,
+                   truth_fasta=None, expected_truth_sha256=None) -> dict:
     """Authorized single-case execution via the unchanged merged controller."""
     config = config or ReadinessConfig()
     readiness = build_readiness_report(
@@ -596,8 +597,12 @@ def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
         return out
 
     graphroot, runroot = _storage_paths(config.storage_conf)
-    if not str(alias).startswith("R"):
-        blockers.append("only_physical_execute_supported")
+    alias_prefix = str(alias)[:1]
+    if alias_prefix not in ("R", "H"):
+        blockers.append("unsupported_remap_alias")
+    if alias_prefix == "H" and not (
+            truth_manifest and truth_fasta and expected_truth_sha256):
+        blockers.append("synthetic_truth_pins_required")
     if digest_file(panel_path) != runner.PANEL_SHA256:
         blockers.append("panel_digest_drift")
     if readiness["shared_guard"].get("stop", {}).get("owner") != str(operator):
@@ -635,7 +640,10 @@ def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
         r1_name=inputs["read_basenames"][0],
         r2_name=inputs["read_basenames"][1])
     pilot = ctl.PilotCase(
-        case=case, panel_path=str(panel_path), panel_sha256=runner.PANEL_SHA256)
+        case=case, panel_path=str(panel_path), panel_sha256=runner.PANEL_SHA256,
+        truth_manifest=str(truth_manifest) if truth_manifest else None,
+        truth_fasta=str(truth_fasta) if truth_fasta else None,
+        expected_truth_sha256=expected_truth_sha256)
     receipt = (execute or ctl.execute_case)(
         pilot, plan=readiness["plan"],
         preflight_result=readiness["preflight"],
