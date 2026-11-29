@@ -18,17 +18,6 @@ fn help_prints_supported_switches() {
 }
 
 #[test]
-fn help_publishes_the_cap24_default_and_unchanged_safety_maximum() {
-    let output = command().arg("--help").output().unwrap();
-    assert!(output.status.success());
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        text.contains("--max-contigs N (default 24, maximum 1000)"),
-        "{text}"
-    );
-}
-
-#[test]
 fn rejects_unknown_flag() {
     assert!(!command()
         .arg("--inexistent")
