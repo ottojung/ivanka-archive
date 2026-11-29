@@ -22,7 +22,11 @@ from .current_inputs import PANEL, PHYSICAL_MANIFEST
 from .current_validation_v2 import V6_COHORT_SHA
 
 SHA64 = re.compile(r"^[0-9a-f]{64}\Z")
-ALIAS = re.compile(r"^PX-([RH])([0-9]{3})\Z")
+# The PR604 scheduler publishes receipts under canonical aliases (R###/H###),
+# matching remap_runner.ALIAS and the guarded CLI. The legacy PX- prefix is
+# still accepted for receipts produced by older fixtures, but the underlying
+# canonical alias is always the public case identity.
+ALIAS = re.compile(r"^(?:PX-)?([RH][0-9]{3})\Z")
 # Mirrors the PR604 dispatch contract so this boundary works on current main
 # and on the merged scheduler without depending on unpublished symbols.
 REMAP_RECEIPT_DIR = "remap/receipts"
@@ -44,9 +48,25 @@ def _digest(payload):
         payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _scheduler_alias(canonical):
-    letter = "R" if canonical.startswith("R") else "H"
-    return "PX-" + letter + canonical[1:]
+def _canonical_alias(alias):
+    """Return the canonical case identity of a scheduler or legacy alias."""
+    match = ALIAS.fullmatch(alias) if isinstance(alias, str) else None
+    return match.group(1) if match else None
+
+
+def _timing_proof(receipt):
+    """Return a complete timing proof only when the receipt itself seals it.
+
+    A bare ``seconds`` value, a differently named ``timing_sha256`` label and
+    hardcoded method identities are not proof. The four pinned proof keys must
+    come together from one receipt-owned source so comparability cannot be
+    assembled from fragments.
+    """
+    for source in (receipt, receipt.get("diagnostics")):
+        proof = timing.timing_fields(source)
+        if proof:
+            return proof
+    return None
 
 
 def _verify_receipt(receipt, registry):
@@ -54,9 +74,9 @@ def _verify_receipt(receipt, registry):
     if not isinstance(receipt, dict):
         return False
     alias = receipt.get("alias")
-    if not isinstance(alias, str) or not ALIAS.fullmatch(alias):
+    canonical = _canonical_alias(alias)
+    if canonical is None:
         return False
-    canonical = alias.replace("PX-", "", 1)
     expected_cohort = "real" if canonical.startswith("R") else "synthetic"
     inputs, image, source = (receipt.get("inputs"), receipt.get("image"),
                              receipt.get("source"))
@@ -146,19 +166,22 @@ def _terminal_case(receipt, canonical, cohort, *, recovery=None):
     }
     if status == "measured":
         score = receipt.get("score")
-        seconds = receipt.get("seconds")
         if not (type(score) in (int, float) and math.isfinite(score) and score >= 0):
             raise ValueError("measured remap receipt lacks a canonical score")
+        # A measured case becomes public evidence only with its bound
+        # in-container timing proof. Without it the case is deferred; an
+        # unattested wall reading must never be presented as comparable
+        # runtime, with or without a fabricated provenance hash.
+        proof = _timing_proof(receipt)
+        if proof is None:
+            raise ValueError("measured remap receipt lacks a bound timing proof")
+        seconds = timing.comparable_seconds({**proof, "seconds": receipt.get("seconds")})
+        if seconds is None or not 0 < seconds <= runner.GUARD["wall_seconds"]:
+            raise ValueError("measured remap receipt runtime is not attested")
         case["score"] = float(score)
-        if type(seconds) in (int, float) and math.isfinite(seconds) \
-                and 0 < seconds <= 2400:
-            case["runtime_seconds"] = float(seconds)
-            case["timing_origin"] = timing.ORIGIN
-            case["timing_method_version"] = timing.METHOD_VERSION
-            case["timer_source_sha256"] = timing.TIMER_SOURCE_SHA256
-            case["timing_file_sha256"] = (
-                receipt.get("timing_file_sha256") or hashlib.sha256(
-                    receipt["receipt_sha256"].encode()).hexdigest())
+        case["runtime_seconds"] = float(seconds)
+        for key in timing.PROOF_KEYS:
+            case[key] = proof[key]
     else:
         case["score"] = None
         case["failure_reason"] = reason or "unmeasured remap case"
@@ -204,7 +227,9 @@ def ingest_remap_receipts(*, root, evidence, registry=None):
             receipt = json.loads(path.read_bytes())
         except (OSError, ValueError, UnicodeError):
             continue
-        canonical = (receipt.get("alias") or "").replace("PX-", "", 1)
+        raw_alias = receipt.get("alias")
+        canonical = _canonical_alias(raw_alias) or (
+            raw_alias if isinstance(raw_alias, str) else "")
         if not _verify_receipt(receipt, registry):
             # Preserve the immutable receipt on the scheduler side, never
             # turn an unbound or infrastructure-only outcome into science.
