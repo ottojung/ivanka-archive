@@ -1,0 +1,82 @@
+building index for 10000 read pairs (40000 oriented sequences)
+index built: 11604 keys, 19933 distinct sampled seed kmers
+IVANKA_SEED_BUDGET primary=50 rescue=20
+candidate 1 coverage 731 produced 150 nt
+candidate 2 coverage 719 produced 31 nt
+candidate 3 coverage 725 produced 31 nt
+candidate 4 coverage 727 produced 31 nt
+candidate 5 coverage 763 produced 31 nt
+candidate 6 coverage 731 produced 31 nt
+candidate 7 coverage 764 produced 31 nt
+candidate 8 coverage 736 produced 31 nt
+candidate 9 coverage 764 produced 31 nt
+candidate 10 coverage 760 produced 31 nt
+candidate 11 coverage 702 produced 31 nt
+candidate 12 coverage 714 produced 31 nt
+candidate 13 coverage 746 produced 31 nt
+candidate 14 coverage 777 produced 31 nt
+candidate 15 coverage 723 produced 31 nt
+candidate 16 coverage 746 produced 31 nt
+candidate 17 coverage 701 produced 31 nt
+candidate 18 coverage 762 produced 31 nt
+candidate 19 coverage 765 produced 150 nt
+candidate 20 coverage 734 produced 150 nt
+tried 20 seeds, accepted 19
+candidate 21 coverage 775 produced 31 nt
+candidate 22 coverage 737 produced 31 nt
+candidate 23 coverage 732 produced 31 nt
+candidate 24 coverage 751 produced 31 nt
+candidate 25 coverage 803 produced 31 nt
+candidate 26 coverage 780 produced 31 nt
+candidate 27 coverage 718 produced 258 nt
+candidate 28 coverage 728 produced 150 nt
+candidate 29 coverage 764 produced 31 nt
+candidate 30 coverage 782 produced 31 nt
+candidate 31 coverage 761 produced 150 nt
+candidate 32 coverage 774 produced 31 nt
+candidate 33 coverage 793 produced 31 nt
+candidate 34 coverage 694 produced 31 nt
+candidate 35 coverage 732 produced 31 nt
+candidate 36 coverage 713 produced 150 nt
+candidate 37 coverage 775 produced 31 nt
+candidate 38 coverage 754 produced 31 nt
+candidate 39 coverage 734 produced 31 nt
+candidate 40 coverage 758 produced 150 nt
+tried 40 seeds, accepted 38
+candidate 41 coverage 763 produced 31 nt
+candidate 42 coverage 725 produced 258 nt
+candidate 43 coverage 802 produced 150 nt
+candidate 44 coverage 730 produced 150 nt
+candidate 45 coverage 760 produced 31 nt
+candidate 46 coverage 743 produced 31 nt
+candidate 47 coverage 738 produced 31 nt
+candidate 48 coverage 771 produced 150 nt
+candidate 49 coverage 801 produced 150 nt
+candidate 50 coverage 754 produced 31 nt
+Ivanka supplementary high-depth seeds produced 6 novel contigs
+Ivanka ranking 50 candidates by read-support density with span-favourite priority; 0 supplied seeds protected
+IVANKA_QUALITY reported=11 kmer_redundant=1 no_extension_support=38 snv_audit_candidates=0
+IVANKA_NATIVE_FRAGMENT_RETAINED len=270 observed_pairs=93 source=original_pair_sequence
+IVANKA_NATIVE_FRAGMENT_RETAINED len=150 observed_pairs=91 source=original_pair_sequence
+IVANKA_NATIVE_FRAGMENT_RETAINED len=270 observed_pairs=87 source=original_pair_sequence
+IVANKA_NATIVE_FRAGMENT_RETAINED len=270 observed_pairs=87 source=original_pair_sequence
+IVANKA_NATIVE_FRAGMENT_RETAINED len=150 observed_pairs=87 source=original_pair_sequence
+IVANKA_NATIVE_FRAGMENT_TOTAL added=5 limit=16
+TRACE_CONTIG i=0 len=258 coverage=120 pairs=1483 positions=228
+TRACE_CONTIG i=1 len=150 coverage=60 pairs=819 positions=120
+TRACE_CONTIG i=2 len=150 coverage=60 pairs=793 positions=120
+TRACE_CONTIG i=3 len=150 coverage=60 pairs=819 positions=120
+TRACE_CONTIG i=4 len=150 coverage=60 pairs=783 positions=120
+TRACE_CONTIG i=5 len=150 coverage=60 pairs=775 positions=120
+TRACE_CONTIG i=6 len=150 coverage=60 pairs=775 positions=120
+TRACE_CONTIG i=7 len=150 coverage=60 pairs=751 positions=120
+TRACE_CONTIG i=8 len=150 coverage=60 pairs=752 positions=120
+TRACE_CONTIG i=9 len=150 coverage=60 pairs=744 positions=120
+TRACE_CONTIG i=10 len=150 coverage=60 pairs=729 positions=120
+TRACE_CONTIG i=11 len=270 coverage=120 pairs=783 positions=240
+TRACE_CONTIG i=12 len=150 coverage=60 pairs=774 positions=120
+TRACE_CONTIG i=13 len=270 coverage=120 pairs=802 positions=240
+TRACE_CONTIG i=14 len=270 coverage=120 pairs=756 positions=240
+TRACE_CONTIG i=15 len=150 coverage=60 pairs=793 positions=120
+IVANKA_READ_BACKED_SELECTION native 16 selected [0] covered_31mers [120] supporting_pairs [1483] read_support_products [177960]
+Ivanka wrote 1 contigs in 0.2s

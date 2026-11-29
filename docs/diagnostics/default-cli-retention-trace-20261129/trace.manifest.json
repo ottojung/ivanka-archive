@@ -1,0 +1,10 @@
+{
+  "source": "/workspace/ivanka-synthetic-abundance15-464-20261117/pcr_jackpot-s002/reads",
+  "components": 24,
+  "A_pairs": 742,
+  "B_copies": 20,
+  "B_distinct_pairs_in_library": 1,
+  "read_derived_only": true,
+  "R1_sha256": "f6284d7b7ea64483f200f59db0b9becfc77f0e808d25d8cec0bbf01ee9bc0f8e",
+  "R2_sha256": "8059cb12633f60036d19b7989331174423da447bbfffcdb08911edef33ce145a"
+}

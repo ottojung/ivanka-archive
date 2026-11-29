@@ -1,0 +1,74 @@
+{
+  "schema": "ivanka-x0k-default-cli-posthoc-v1",
+  "not_qualification": true,
+  "note": "Truth opened only after all 30 outputs fixed; diagnostic only.",
+  "means": {
+    "B": 0.1043,
+    "M": 0.1043,
+    "D": 0.1043
+  },
+  "improved_D_vs_B": 0,
+  "regressed_D_vs_B": 0,
+  "cases": [
+    {
+      "case": "pcr_jackpot-s001",
+      "truth31_in_reads": 2781,
+      "B": 358,
+      "B_fraction": 0.1287,
+      "M": 358,
+      "M_fraction": 0.1287,
+      "D": 358,
+      "D_fraction": 0.1287
+    },
+    {
+      "case": "pcr_jackpot-s002",
+      "truth31_in_reads": 3106,
+      "B": 228,
+      "B_fraction": 0.0734,
+      "M": 228,
+      "M_fraction": 0.0734,
+      "D": 228,
+      "D_fraction": 0.0734
+    },
+    {
+      "case": "pcr_jackpot-s003",
+      "truth31_in_reads": 3098,
+      "B": 218,
+      "B_fraction": 0.0704,
+      "M": 218,
+      "M_fraction": 0.0704,
+      "D": 218,
+      "D_fraction": 0.0704
+    },
+    {
+      "case": "pcr_jackpot-s004",
+      "truth31_in_reads": 2912,
+      "B": 307,
+      "B_fraction": 0.1054,
+      "M": 307,
+      "M_fraction": 0.1054,
+      "D": 307,
+      "D_fraction": 0.1054
+    },
+    {
+      "case": "pcr_jackpot-s012",
+      "truth31_in_reads": 2785,
+      "B": 357,
+      "B_fraction": 0.1282,
+      "M": 357,
+      "M_fraction": 0.1282,
+      "D": 357,
+      "D_fraction": 0.1282
+    },
+    {
+      "case": "pcr_jackpot-s015",
+      "truth31_in_reads": 2705,
+      "B": 323,
+      "B_fraction": 0.1194,
+      "M": 323,
+      "M_fraction": 0.1194,
+      "D": 323,
+      "D_fraction": 0.1194
+    }
+  ]
+}
