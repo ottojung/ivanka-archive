@@ -31,6 +31,30 @@ The returned artifact carries `qualification_claim: NONE`, `executed_here: false
 and `published_here: false`; ten additional assemblers remain outside all
 qualification decisions.
 
+For a guarded pilot that already produced an immutable terminal receipt,
+`assembler_bench.remap_pilot_publication.prepare` performs the offline half of
+that decision. It reads the published snapshot read-only, archives any legacy
+shared-image observation through `remap_legacy_archive`, accepts only an
+authentic `status=measured` diagnostic receipt with no mounted truth or panel,
+folds it with `build_cohort_publication`, and proves that the decision view,
+PSI, assembler evidence and every non-remap score, runtime, failure and outcome
+are unchanged. Its CLI writes a single artifact outside the site tree and
+re-checks the published bytes afterward; it never writes published data:
+
+```sh
+PYTHONPATH=.:benchmarks python3 -m assembler_bench.remap_pilot_publication \
+  --site-data site/bench/data \
+  --receipt /sealed/attempt/receipt.json --plan /sealed/attempt/plan.json \
+  --run-id <receipt run_id> --output /sealed/measured-publication.json
+```
+
+The operator reviews that artifact and performs any public write separately.
+Hermetic validation:
+
+```sh
+PYTHONPATH=.:benchmarks python3 -m pytest -q benchmarks/test_remap_pilot_publication.py
+```
+
 Hermetic validation:
 
 ```sh
