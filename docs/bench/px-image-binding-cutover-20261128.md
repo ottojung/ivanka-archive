@@ -53,7 +53,15 @@ still has `unicycler` `status=source-pinned`, `image_sha256=null`
 (sha256 `248f489e...`). The coordinator-staged registry
 `...private-frozen-ten-pilot-registry-20gib-unicycler-canonical-20261128.json`
 (sha256 `4fefa3a6...`) carries `image_sha256 7eded278...` plus image and pilot
-evidence bindings. `benchmarks/assembler_bench/px_image_cutover.py` provides
+evidence bindings. The registry row deliberately keeps the **immutable manifest
+digest** `7eded278...` because `exploratory_policy.verified_receipt` requires
+candidate `image_sha256 == image receipt image_sha256`; rewriting the registry
+to the local ID would fail source-bound evidence verification. The R001 runtime
+defect is fixed at argv construction: `px_execution.micall_argv` now resolves
+that manifest digest through the pinned store inventory to the **bare local ID**
+`bec004a8d0e134a06c39d45ee17d38dd53d1e536783ae61e80242143501c2a9a`, which is
+what `podman run --pull=never` receives. No registry or receipt identity is
+rewritten. `benchmarks/assembler_bench/px_image_cutover.py` provides
 fail-closed, source-only helpers: `registry_promotion_plan` proves only the
 `unicycler` row changes and the digest/evidence identity is exact;
 `apply_registry_promotion` backs up the active registry and atomically installs
