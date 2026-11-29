@@ -181,11 +181,11 @@ class SupervisorTests(unittest.TestCase):
         second = self.supervisor(self.fake_runner(calls, stop_after=2),
                                  registry).start(armed=True)
         self.assertEqual(second["completed"][:2], [
-            "skesa-physical-PX-R002", "minia-physical-PX-R002"])
+            "skesa-synthetic-PX-H001", "minia-synthetic-PX-H001"])
         self.assertEqual(len(calls), 4)
         self.assertEqual(calls[:4], [
             "skesa-physical-PX-R001", "minia-physical-PX-R001",
-            "skesa-physical-PX-R002", "minia-physical-PX-R002"])
+            "skesa-synthetic-PX-H001", "minia-synthetic-PX-H001"])
 
     def test_balanced_dispatch_catches_up_and_preserves_plan_digest(self):
         registry = self.registry()
@@ -200,21 +200,46 @@ class SupervisorTests(unittest.TestCase):
         digest = sched._plan_digest(plan)
         pending = sched.resume(plan, self.px)
         ordered = list(sup.balanced_pending(plan, pending))
-        self.assertEqual(ordered[:120],
-                         [a for a in pending if a["tool_id"] == "minia"
-                          and a["cohort"] == "physical"][:120])
-        self.assertEqual([sched.receipt_id(a) for a in ordered[120:124]], [
-            "skesa-physical-PX-R121", "minia-physical-PX-R121",
-            "skesa-physical-PX-R122", "minia-physical-PX-R122"])
+        self.assertEqual([sched.receipt_id(a) for a in ordered[:4]], [
+            "minia-physical-PX-R001", "skesa-synthetic-PX-H001",
+            "minia-synthetic-PX-H001", "skesa-synthetic-PX-H002"])
         self.assertEqual(len(ordered), len(pending))
         self.assertEqual({sched.receipt_id(a) for a in ordered},
                          {sched.receipt_id(a) for a in pending})
-        physical = 2 * sched.PHYSICAL_COUNT - 120
-        self.assertTrue(all(a["cohort"] == "physical"
-                            for a in ordered[:physical]))
-        self.assertTrue(all(a["cohort"] == "synthetic"
-                            for a in ordered[physical:]))
+        # Every selection minimizes the exact completion fraction among
+        # streams with remaining work, even with unequal denominators.
+        from collections import Counter
+        from fractions import Fraction
+        counts = Counter((a["cohort"], a["tool_id"]) for a in pending)
+        for arm in ordered:
+            key = (arm["cohort"], arm["tool_id"])
+            fraction = lambda k: Fraction(
+                plan["expected_counts"][k[0]] - counts[k],
+                plan["expected_counts"][k[0]])
+            self.assertEqual(fraction(key),
+                             min(fraction(k) for k in counts if counts[k]))
+            counts[key] -= 1
         self.assertEqual(sched._plan_digest(plan), digest)
+
+    def test_live_physical_backlog_cannot_starve_synthetic(self):
+        tools = ["skesa", "minia", "unicycler", "savage-denovo", "micall-remap"]
+        physical = {"skesa": 74, "minia": 91, "unicycler": 168,
+                    "savage-denovo": 198, "micall-remap": 197}
+        synthetic = {"skesa": 463, "minia": 464, "unicycler": 463,
+                     "savage-denovo": 464, "micall-remap": 464}
+        pending = [{"tool_id": t, "cohort": c, "alias": str(i)}
+                   for c, counts in (("physical", physical),
+                                     ("synthetic", synthetic))
+                   for t in tools for i in range(counts[t])]
+        order = list(sup.balanced_pending({"tools": tools}, pending))
+        self.assertEqual({(a["tool_id"], a["cohort"]) for a in order[:9]},
+                         {("savage-denovo", "physical"),
+                          ("savage-denovo", "synthetic"),
+                          ("micall-remap", "synthetic"),
+                          ("minia", "synthetic"),
+                          ("unicycler", "synthetic"),
+                          ("skesa", "synthetic")})
+        self.assertCountEqual(order, pending)
 
     def test_admission_stop_prevents_any_dispatch(self):
         registry = self.registry()

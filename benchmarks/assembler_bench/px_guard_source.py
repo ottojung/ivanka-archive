@@ -34,10 +34,10 @@ COMMIT = re.compile(r"^[a-f0-9]{40}$")
 CONTROL_ROOT = Path("/workspace/ivanka-px-control-cutover")
 CONTROL_IDENTITY_NAME = "px_control_identity.json"
 CONTROL_IDENTITY_SCHEMA = "ivanka.px.control-source-identity.v1"
-CONTROL_IDENTITY_SHA256 = "aaa50aaee669d0cee6ca12586428a617230b702e12bc39b3f03bf73f4dd2f456"
+CONTROL_IDENTITY_SHA256 = "68c67373db988a62d030fb3f155afcaeaf193b86a2a1812fb9a79011ae64cf63"
 CONTROL_RETRY_SOURCE = "benchmarks/assembler_bench/px_retry_authorization.py"
 CONTROL_RETRY_SHA256 = "0ba6009b3bb63411e92b159d54e7cb7e62bef9fb7d0cc31113b5320792acb3e6"
-CONTROL_GUARD_SOURCE_SHA256 = "7cd4cefd8d76cbac35cc6f8dd65c62aad9ec927525152fc7b420c4fc0a3d5c5d"
+CONTROL_GUARD_SOURCE_SHA256 = "7f75bb8a57e0283cc32a96b0d60a159e9ecaf503745f587de0183fad93a16c8b"
 
 # Immutable guard deployment checkout (reviewed PR535 merge). Preserve .git.
 DEPLOYED_ROOT = Path("/workspace/ivanka-guard-intent018-lint-20261129")

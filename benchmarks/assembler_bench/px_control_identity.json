@@ -7,6 +7,6 @@
     "benchmarks/assembler_bench/px_execution.py": "2e9aff6c3a03cc65067b62f7663f805ba4f6747e343a8b5b8bf4de92bf73cba8",
     "benchmarks/assembler_bench/px_metrics.py": "b9825057dfb8c37fafb5af59bd398dc5e541780e66b5c51c8a6b2761636e32c0",
     "benchmarks/assembler_bench/px_retry_authorization.py": "0ba6009b3bb63411e92b159d54e7cb7e62bef9fb7d0cc31113b5320792acb3e6",
-    "benchmarks/assembler_bench/px_supervisor.py": "0ab152c4a091352ecbaa2a29081cb3cc197df166eeff20974cb7dfbf6ad1670a"
+    "benchmarks/assembler_bench/px_supervisor.py": "7e6a2a9dcdc43075982822dd1c78702428bd815e5933f4f9f5928a916ffbf1a9"
   }
 }

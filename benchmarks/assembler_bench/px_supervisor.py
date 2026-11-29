@@ -21,6 +21,7 @@ HANDOFF_SCHEMA = "ivanka.px.supervisor.handoff.v1"
 PX_BOARD = "V9roZ0y80gjXs7WrOCgNbH-moral"
 IMAGE_AGENT = "1D79tewyrbAaSBjpKyQzmY-curtis"
 STOP_FILE = "STOP"
+PRIORITY_PX_TOOLS = frozenset(("savage-denovo", "micall-remap", "unicycler"))
 
 
 class HandoffRequired(Exception):
@@ -90,25 +91,27 @@ def verify_handoff(root, registry, tool, *, provenance_root=None):
 
 
 def balanced_pending(plan, pending):
-    """Dispatch least-complete tools first, without changing plan identity.
+    """Advance the least-complete eligible tool/cohort stream.
 
-    Pending is the receipt-authoritative result of resume(). All tools in
-    a cohort share the same denominator. Count accepted terminal arms as
-    expected minus pending; a retryable infrastructure failure stays pending.
-    Keep canonical alias order within each tool and registry order for ties.
-    The original plan (including its digest) is never modified.
+    Compare exact completion fractions across different cohort sizes.
+    Preserve canonical order within each stream and cohort/registry order
+    on ties, with catch-up tools preferred at parity. Physical-first plan
+    identity remains unchanged; dispatch order
+    no longer starves synthetic cases behind the entire physical campaign.
     """
-    tools = plan["tools"]
-    for cohort in sched.COHORTS:
-        queues = {tool: deque() for tool in tools}
-        for arm in pending:
-            if arm["cohort"] == cohort:
-                queues[arm["tool_id"]].append(arm)
-        while any(queues.values()):
-            # Larger remaining count means fewer finished arms. max() keeps
-            # the first registry-order tool on equal counts.
-            tool = max(tools, key=lambda name: len(queues[name]))
-            yield queues[tool].popleft()
+    from fractions import Fraction
+    keys = [(cohort, tool) for cohort in sched.COHORTS
+            for tool in plan["tools"]]
+    queues = {key: deque() for key in keys}
+    for arm in pending:
+        queues[(arm["cohort"], arm["tool_id"])].append(arm)
+    expected = plan.get("expected_counts", sched.EXPECTED_COUNTS)
+    while any(queues.values()):
+        key = min((key for key in keys if queues[key]),
+                  key=lambda k: (Fraction(
+                      expected[k[0]] - len(queues[k]), expected[k[0]]),
+                                 k[1] not in PRIORITY_PX_TOOLS))
+        yield queues[key].popleft()
 
 
 class BackgroundSupervisor:
