@@ -1,0 +1,37 @@
+{
+  "schema": "ivanka.x0k.cap24.portable-materialization.v1",
+  "status": "PORTABLE_BYTES_PRODUCED_NOT_IMAGE_BUILT",
+  "not_qualification": true,
+  "source": {
+    "head": "e0cabf07af1401da18c138e56ff256cd66d93880",
+    "tree": "c96a90d279773f9b42a373485025e262d50f152b",
+    "parent": "96473fdbc5a7df6a36b87ca105d50cdc09c1e90f",
+    "branch": "science/pr540-cap24-default-HxQt-20261129",
+    "signature": "U Otto Jung <otto.jung@vauplace.com> 1BEDDF96D7B1BA2B",
+    "verify_otto_commit": "e0cabf07af14 OK: Antonina Agent HxQtDY3aVym696FSxn3eni-zhilinski <agent-HxQtDY3aVym696FSxn3eni-zhilinski@antonina.local>"
+  },
+  "native": {
+    "path": "/tmp/opencode/HxQt-pcr-cunning-20261129/builds/candidate-native",
+    "sha256": "f4c21e5dc7785cb3f5810628caca5a03ac0da1f47416e3bdb784a07b0201c337",
+    "build": "cargo build --release --locked -j 2 in isolated worktree with registered per-agent cache; CARGO_INCREMENTAL=0, CARGO_PROFILE_DEV_DEBUG=0"
+  },
+  "portable": {
+    "path": "/tmp/opencode/HxQt-pcr-cunning-20261129/portable/candidate-e0cabf07-portable",
+    "sha256": "1ac98bb2180dbf9e3a42c824e49eca3516ac215a0e3df80b69710c5bde08bfef",
+    "mode": "0755",
+    "pt_interp": "/lib64/ld-linux-x86-64.so.2",
+    "rpath": "",
+    "needed": ["libgcc_s.so.1", "libc.so.6", "ld-linux-x86-64.so.2"],
+    "max_glibc_symbol_version": "2.34"
+  },
+  "patchelf": {
+    "path": "/gnu/store/dfmq2p4b22bzdfyjn3c4irri4rixhhcg-patchelf-0.18.0/bin/patchelf",
+    "sha256": "810d509a70d7772f2debc9134142e990eca46022847f9b889ce2bd5bd2eb24c3",
+    "flags": "--set-interpreter /lib64/ld-linux-x86-64.so.2 --remove-rpath"
+  },
+  "recipe_source": "FIjQL pinned portable recipe in /workspace/ivanka-p1-portable-artifacts-20261127T0213Z/receipt.json and p1_bounded_pilot_runner portable plan; base image da795bbdbfbdd3c735c59d0ee008dae1781c68268b24298235e6b2cfe50a23ad referenced only, no COPY-ONLY build executed",
+  "oci_built": false,
+  "image_id": null,
+  "image_digest": null,
+  "post_build_identity_gate": "required before any integrated arm; not performed here"
+}

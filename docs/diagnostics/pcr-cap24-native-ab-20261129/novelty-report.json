@@ -1,0 +1,60 @@
+{
+  "schema": "ivanka-x0k-cap24-novelty-v1",
+  "not_qualification": true,
+  "cases": [
+    {
+      "case": "pcr_jackpot-s001",
+      "M_contigs": 15,
+      "C_contigs": 15,
+      "C_extra": 0,
+      "C_extra_novel_vs_M": 0,
+      "C_contigs_with_unobserved_31mers": 0,
+      "all_C_kmers_read_supported": true
+    },
+    {
+      "case": "pcr_jackpot-s002",
+      "M_contigs": 15,
+      "C_contigs": 21,
+      "C_extra": 6,
+      "C_extra_novel_vs_M": 6,
+      "C_contigs_with_unobserved_31mers": 0,
+      "all_C_kmers_read_supported": true
+    },
+    {
+      "case": "pcr_jackpot-s003",
+      "M_contigs": 15,
+      "C_contigs": 20,
+      "C_extra": 5,
+      "C_extra_novel_vs_M": 5,
+      "C_contigs_with_unobserved_31mers": 0,
+      "all_C_kmers_read_supported": true
+    },
+    {
+      "case": "pcr_jackpot-s004",
+      "M_contigs": 15,
+      "C_contigs": 18,
+      "C_extra": 3,
+      "C_extra_novel_vs_M": 3,
+      "C_contigs_with_unobserved_31mers": 0,
+      "all_C_kmers_read_supported": true
+    },
+    {
+      "case": "pcr_jackpot-s012",
+      "M_contigs": 15,
+      "C_contigs": 19,
+      "C_extra": 4,
+      "C_extra_novel_vs_M": 4,
+      "C_contigs_with_unobserved_31mers": 0,
+      "all_C_kmers_read_supported": true
+    },
+    {
+      "case": "pcr_jackpot-s015",
+      "M_contigs": 15,
+      "C_contigs": 15,
+      "C_extra": 0,
+      "C_extra_novel_vs_M": 0,
+      "C_contigs_with_unobserved_31mers": 0,
+      "all_C_kmers_read_supported": true
+    }
+  ]
+}
