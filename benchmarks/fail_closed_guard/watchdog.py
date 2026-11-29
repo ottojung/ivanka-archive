@@ -36,8 +36,21 @@ DEFAULT_HEARTBEAT_MAX_AGE = heartbeat.ALIVE_MAX_AGE
 DEFAULT_STARTUP_BIND_GRACE = 120.0
 # A natural group finalization may excuse only a *measurement* gap. Kernel
 # identity drift (identity_lost) is never an absence and must always fail
-# closed, including when the launcher reports a terminal exit status.
+# closed, including when the launcher reports a terminal exit status. The one
+# narrow exception below is a build-mode leader reaped before the observer's
+# read, proven absent by a fresh re-snapshot with a live exact controller
+# (BUILD_GROUP_FINALIZATION_REASONS); no pilot or reused PID is ever excused.
 GROUP_FINALIZATION_REASONS = frozenset({"measurement_unavailable"})
+# A fast process-group build helper (COPY-only or generic) can finish, be
+# reaped and have its PID reused before the independent observer re-locates the
+# bound leader. startup.locate then reports identity_lost because the bound PID
+# is gone, even though the controller is still live and proving its own natural
+# exit. That is a natural-finalization CANDIDATE only for build-mode process
+# groups and only after a fresh re-snapshot proves the exact group absent (or
+# quiescent) with a live, identity-matching controller. Genuine PID reuse,
+# ambiguous/partial snapshots and every pilot arm still fail closed, and the
+# observer never signals any PID.
+BUILD_GROUP_FINALIZATION_REASONS = GROUP_FINALIZATION_REASONS | {"identity_lost"}
 # A clean refusal of an unsupported lease is not a failure of the observer.
 # Keeping readiness intact lets admission name the unsupported mode itself.
 READINESS_PRESERVING_REASONS = frozenset({"unsupported_lease"})
@@ -407,7 +420,7 @@ def verify_group_bound(bound, table):
 
 def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                  startup_bind_grace=DEFAULT_STARTUP_BIND_GRACE,
-                 controller_live=False, first_pid=_UNSET):
+                 controller_live=False, first_pid=_UNSET, resnapshot=None):
     """Re-inspect the exact CID in the pinned store and measure its tree.
 
     ``check_once`` inspects the exact CID *before* it samples ``table`` and
@@ -440,7 +453,20 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
         try:
             return verify_group_bound(bound, table)
         except GuardExceeded as exc:
-            if exc.reason not in GROUP_FINALIZATION_REASONS:
+            # measurement_unavailable may be excused for any bound group. An
+            # identity_lost is a genuine breach everywhere EXCEPT a build-mode
+            # group whose leader was reaped before this sample and whose exact
+            # group a fresh re-snapshot proves absent/quiescent. A fast COPY
+            # helper can exit between the controller's receipt and this read,
+            # so the stale snapshot alone must never authorize finalization:
+            # require a real re-snapshot callback for that narrow case.
+            allowed = GROUP_FINALIZATION_REASONS
+            if (exc.reason == "identity_lost"
+                    and bound.get("state") == "bound_group"
+                    and bound.get("mode") in ("copy_overlay", "build")
+                    and resnapshot is not None):
+                allowed = BUILD_GROUP_FINALIZATION_REASONS
+            if exc.reason not in allowed:
                 raise
             # A process-group build may finish while its controller is still
             # inspecting the image and preparing teardown. The observer may
@@ -450,16 +476,23 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
             # writes a receipt, and never relaxes the wall deadline.
             if not (controller_live and heartbeat_record is not None):
                 raise
+            # Conservative re-snapshot: re-read /proc before accepting an exit.
+            # group_absence_proven/group_quiesced reject a partial snapshot, a
+            # reused leader carrying the bound identity, any live bound-PGID
+            # member and an escaped descendant, so no PID is ever signalled.
+            proof_table = resnapshot() if resnapshot is not None else table
             absence = None
-            if group_absence_proven(bound, table):
+            if group_absence_proven(bound, proof_table):
                 absence = {"observed_absent": True,
-                           "method": "process_group_absence_proven"}
+                           "method": "process_group_absence_proven",
+                           "resnapshot": True}
             else:
-                proof = group_quiesced(bound, table)
+                proof = group_quiesced(bound, proof_table)
                 if proof:
                     absence = {"observed_absent": False,
                                "method": "process_group_quiesced",
-                               "quiescent_zombies": proof.get("quiescent_zombies")}
+                               "quiescent_zombies": proof.get("quiescent_zombies"),
+                               "resnapshot": True}
             if absence is None:
                 raise
             return {"state": "natural_exit", "rss": None, "members": 0,
@@ -795,7 +828,7 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
                 observations["bound"] = verify_bound(
                     bound, pinned, table, heartbeat_record=beat, wall=wall,
                     startup_bind_grace=startup_bind_grace,
-                    controller_live=controller_live, **kwargs)
+                    controller_live=controller_live, resnapshot=take, **kwargs)
             except GuardExceeded as exc:
                 if getattr(exc, "identity_observation", None) is not None:
                     observations["bound"] = {

@@ -323,8 +323,13 @@ COPY_OVERLAY_ADMISSION_DIGESTS = {
                      "bc70529c4a2d580de7a467a0653f59e3fe72005ad94198ea3a5e785cf234dc95"),
     "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
                             "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
+    # 440a6d4c composes additive privacy-safe build measurement diagnostics
+    # onto the dd9fd0b9 cache fix. The prior reviewed build.py bytes were
+    # aedc5135444f5a8a7d9e46f909b59b6c9faf014edd04337fff0c858be26183c5;
+    # the change only attaches measurement_detail to existing fail-closed
+    # GuardExceeded paths and never relaxes a decision.
     "build": ("fail_closed_guard/build.py",
-              "aedc5135444f5a8a7d9e46f909b59b6c9faf014edd04337fff0c858be26183c5"),
+              "b923065393028f756ace62ac68d9ea838cba0fdda56196a3bbf131fb8f4ee28e"),
     "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
                      "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d"),
 }
