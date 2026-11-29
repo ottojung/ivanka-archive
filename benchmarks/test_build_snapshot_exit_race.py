@@ -17,11 +17,11 @@ from fail_closed_guard.errors import GuardExceeded
 
 
 def rec(pid, ppid=1, rss=1000, state="S", starttime=10, pid_ns=1,
-        exit_proven=False, pgid=1):
+        exit_proven=False, pgid=1, structural_unavailable=False):
     return {"pid": pid, "ppid": ppid, "pgid": pgid, "starttime": starttime,
             "pid_ns": pid_ns, "cmdline_sha": "c", "state": state,
             "exit_proven": exit_proven, "rss": rss, "cgroup": "0::/",
-            "structural_unavailable": False}
+            "structural_unavailable": structural_unavailable}
 
 
 class NaturalGroupTeardownTest(unittest.TestCase):
@@ -110,24 +110,50 @@ class BuildGroupBoundExitRaceTest(unittest.TestCase):
         bound = self.bound()
         beat = {"schema": "watchdog-alive", "pid": 4242,
                 "fingerprint": [7, 9], "cid": None}
-        # Full trustworthy absence, live controller, no fabricated RSS and
-        # no lease release by the observer.
+        # A proven-quiescent group with a live controller, no fabricated RSS
+        # and no lease release by the observer.
+        quiesced = self.table(leader_exited=True)
         observed = watchdog.verify_bound(
-            bound, {}, {}, controller_live=True, heartbeat_record=beat)
+            bound, {}, quiesced, controller_live=True, heartbeat_record=beat)
         self.assertEqual(observed["state"], "natural_exit")
         self.assertIsNone(observed["rss"])
         self.assertEqual(observed["absence_proof"]["method"],
-                         "process_group_absence_proven")
-        # Without a live verified controller the same absence stays fail-closed.
+                         "process_group_quiesced")
+        # Without a live verified controller the same group stays fail-closed.
         with self.assertRaises(GuardExceeded) as caught:
-            watchdog.verify_bound(bound, {}, {}, controller_live=False,
+            watchdog.verify_bound(bound, {}, quiesced, controller_live=False,
                                   heartbeat_record=beat)
-        self.assertEqual(caught.exception.reason, "identity_lost")
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
         # A live unreadable member is never converted to a natural exit.
         with self.assertRaises(GuardExceeded) as caught:
             watchdog.verify_bound(bound, {}, self.table(child_exited=False),
                                   controller_live=True, heartbeat_record=beat)
         self.assertEqual(caught.exception.reason, "measurement_unavailable")
+
+    def test_partial_snapshot_never_proves_quiescence(self):
+        bound = self.bound()
+        table = self.table(leader_exited=True)
+        table[9999] = rec(9999, ppid=1, rss=None, state="R",
+                          structural_unavailable=True, pid_ns=7, pgid=9999)
+        self.assertFalse(watchdog.group_quiesced(bound, table))
+        self.assertFalse(watchdog.group_absence_proven(bound, table))
+        beat = {"schema": "watchdog-alive", "pid": 4242,
+                "fingerprint": [7, 9], "cid": None}
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_bound(bound, {}, table, controller_live=True,
+                                  heartbeat_record=beat)
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
+
+    def test_pid_reuse_is_never_naturalized(self):
+        bound = self.bound()
+        table = self.table(leader_exited=True)
+        table[100]["starttime"] = 999  # reused PID, not the bound leader
+        beat = {"schema": "watchdog-alive", "pid": 4242,
+                "fingerprint": [7, 9], "cid": None}
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_bound(bound, {}, table, controller_live=True,
+                                  heartbeat_record=beat)
+        self.assertEqual(caught.exception.reason, "identity_lost")
 
     def test_independent_watchdog_verify_bound_build_group(self):
         observed = watchdog.verify_bound(self.bound(), {}, self.table())

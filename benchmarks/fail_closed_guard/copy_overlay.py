@@ -489,10 +489,19 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
                 # plus a fresh full absence/quiescence proof.
                 if handle.poll() is not None:
                     if observed is None:
-                        if (state.get("peak_rss") is None
-                                or not (
-                                    watchdog.group_absence_proven(bound, table)
-                                    or watchdog.group_quiesced(bound, table))):
+                        # Never excuse a real identity mismatch (for example a
+                        # reused PID). Only a measurement gap may be finalized,
+                        # and the group proof must come from a FRESH snapshot,
+                        # not the stale table that failed to measure.
+                        if (measurement_error is None
+                                or measurement_error.reason
+                                not in watchdog.GROUP_FINALIZATION_REASONS
+                                or state.get("peak_rss") is None):
+                            raise measurement_error
+                        proof_table = take()
+                        if not (
+                                watchdog.group_absence_proven(bound, proof_table)
+                                or watchdog.group_quiesced(bound, proof_table)):
                             raise measurement_error
                     break
                 if observed is None:

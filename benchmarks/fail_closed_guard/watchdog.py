@@ -33,6 +33,10 @@ DEFAULT_HEARTBEAT_MAX_AGE = heartbeat.ALIVE_MAX_AGE
 # acquisition, a fresh live controller heartbeat, and exact-CID inspection in
 # the pinned store; it never extends the arm wall deadline.
 DEFAULT_STARTUP_BIND_GRACE = 120.0
+# A natural group finalization may excuse only a *measurement* gap. Kernel
+# identity drift (identity_lost) is never an absence and must always fail
+# closed, including when the launcher reports a terminal exit status.
+GROUP_FINALIZATION_REASONS = frozenset({"measurement_unavailable"})
 # A clean refusal of an unsupported lease is not a failure of the observer.
 # Keeping readiness intact lets admission name the unsupported mode itself.
 READINESS_PRESERVING_REASONS = frozenset({"unsupported_lease"})
@@ -261,6 +265,10 @@ def group_quiesced(bound, table):
     be treated as bound. Any live, unreadable, unknown, reused-leader, ambiguous,
     positive-RSS zombie or escaped live descendant fails closed.
     """
+    # A partial snapshot cannot prove quiescence: an unreadable /proc record
+    # with an unknown PGID may hide a still-live member of the exact group.
+    if any(item.get("structural_unavailable") for item in table.values()):
+        return False
     identity_keys = tuple(bound["fingerprint"][:2])
     pgid = bound.get("pgid")
     bound_pid = bound.get("pid")
@@ -392,7 +400,9 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
     if bound.get("state") == "bound_group":
         try:
             return verify_group_bound(bound, table)
-        except GuardExceeded:
+        except GuardExceeded as exc:
+            if exc.reason not in GROUP_FINALIZATION_REASONS:
+                raise
             # A process-group build may finish while its controller is still
             # inspecting the image and preparing teardown. The observer may
             # recognize that natural finalization ONLY with a live, exact

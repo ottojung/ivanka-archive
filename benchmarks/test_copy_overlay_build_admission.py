@@ -407,9 +407,14 @@ class CopyOverlayTests(unittest.TestCase):
         def take():
             calls[0] += 1
             # First three reads are watchdog readiness, lease clearance and
-            # the initial live bind. The next read observes the group gone.
+            # the initial live bind. The fourth is a measurement gap; the
+            # fifth is a FRESH full absence proof, not the stale failed table.
             if calls[0] <= 3:
                 return live
+            if calls[0] == 4:
+                gap = self.table()
+                gap[PID].update(rss=None, state="X", exit_proven=True)
+                return gap
             return {CONTROLLER: record(CONTROLLER, 100, pgid=CONTROLLER,
                                        ns=7, cmd="watchdog", rss=1)}
 
@@ -418,7 +423,7 @@ class CopyOverlayTests(unittest.TestCase):
         def verify_and_exit(bound, table):
             # The measured observation fails first; the launcher has already
             # exited by the time the controller re-polls.
-            if PID not in table:
+            if PID in table and table[PID].get("rss") is None:
                 handle.done = True
             return real_verify(bound, table)
 
