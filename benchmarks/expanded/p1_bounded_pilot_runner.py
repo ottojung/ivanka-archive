@@ -304,13 +304,27 @@ def verify_guard_source_pins(bench_dir=None):
 # Deployment of a built image remains a separate operator action.
 COPY_OVERLAY_ADMISSION_MERGE = "165a86b38c0bc29b4f8e0281a39ca59b909a6563"
 COPY_OVERLAY_ADMISSION_PR_HEAD = "39317f021f4e5c00f5da859bcdcf755de4c6d353"
-COPY_OVERLAY_ADMISSION_DIGESTS = {
+# The previous deployed composition (guard 405543b2 / control b40ca832)
+# is retained verbatim as immutable provenance. The active digests below
+# name the reviewed natural-exit composition; repinning them never rewrites
+# the historical receipt or lineage record.
+COPY_OVERLAY_ADMISSION_PREVIOUS_DIGESTS = {
     "copy_overlay": ("fail_closed_guard/copy_overlay.py",
                      "4be078a0f7506f0c3d9a3293550cfbc79ba2cfe814d3c2f84c51844144be2e8e"),
     "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
                             "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
     "build": ("fail_closed_guard/build.py",
               "c7dfaeb37b2c3c3c80b642d0e1482bebef73ad014acae00db4a5c23c532557ae"),
+    "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
+                     "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d"),
+}
+COPY_OVERLAY_ADMISSION_DIGESTS = {
+    "copy_overlay": ("fail_closed_guard/copy_overlay.py",
+                     "3301c9dfe2859b52dcc887c1b43587143b53f6153ae76f37979830f796d8a82b"),
+    "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
+                            "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
+    "build": ("fail_closed_guard/build.py",
+              "aedc5135444f5a8a7d9e46f909b59b6c9faf014edd04337fff0c858be26183c5"),
     "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
                      "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d"),
 }

@@ -382,6 +382,16 @@ class CopyOverlayAdmissionPinTests(unittest.TestCase):
         self.assertEqual(len(proof["digests"]), 4)
         self.assertEqual(proof["digests"]["watchdog_cli"],
                          "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d")
+        # Prior deployed bytes remain explicit, immutable provenance.
+        self.assertEqual(
+            r.COPY_OVERLAY_ADMISSION_PREVIOUS_DIGESTS["copy_overlay"][1],
+            "4be078a0f7506f0c3d9a3293550cfbc79ba2cfe814d3c2f84c51844144be2e8e")
+        self.assertEqual(
+            r.COPY_OVERLAY_ADMISSION_PREVIOUS_DIGESTS["build"][1],
+            "c7dfaeb37b2c3c3c80b642d0e1482bebef73ad014acae00db4a5c23c532557ae")
+        self.assertNotEqual(
+            r.COPY_OVERLAY_ADMISSION_DIGESTS["copy_overlay"][1],
+            r.COPY_OVERLAY_ADMISSION_PREVIOUS_DIGESTS["copy_overlay"][1])
 
     def test_mismatched_admission_source_refused(self):
         tmp = tempfile.TemporaryDirectory()
