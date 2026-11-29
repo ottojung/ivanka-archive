@@ -142,7 +142,7 @@ class LiveFingerprintTests(unittest.TestCase):
         exp = w.default_expected()
         self.assertNotIn("WATCHDOG_CODE", exp)
         self.assertEqual(exp["watchdog_service_head"],
-                         "405543b25b1a7893383ff4597873383db7ad853e")
+                         "44d2fe4704a61a324e1cbbcc939a4e6c458db1a7")
         self.assertNotEqual(exp["watchdog_service_head"],
                             "f861f25b6e62e1266a498340e7d3cf9a09a9087f")
 

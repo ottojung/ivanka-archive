@@ -1285,10 +1285,9 @@ def run_case(*, case_id, role, case_dir, destination, image, commit, timer,
              limit=MEMORY_BYTES, wall_seconds=WALL_CAP_SECONDS,
              deadline_utc=None, snapshot=None, clock=None, sleep=None,
              audit=None, bind_container=None, stop_cid_fn=None,
-             spawn_timeout=60, physical=False, disk_usage=None,
-             disk_reserve_bytes=None, **_legacy):
+             spawn_timeout=60, physical=False, disk_usage=None):
     """Run one bounded case under the shared guard's real-heartbeat lifecycle."""
-    del disk_usage, disk_reserve_bytes, _legacy
+    del disk_usage  # legacy compatibility; no available-space gate
     case_dir = Path(case_dir)
     destination = Path(destination)
     manifest_data = json.loads((case_dir / "manifest.json").read_text())
@@ -1441,9 +1440,9 @@ def _public_diagnostics(dest):
 def prepare(args, *, image_inspect=None, image_manifest=None,
             store_conf=None, wall=None,
             postbuild_receipt_sha256=None, copy_overlay_root=None,
-            disk_usage_fn=None, **_legacy):
+            disk_usage_fn=None):
     """Read-only gate evaluation and durable prepared manifest, no spawn."""
-    del disk_usage_fn, _legacy
+    del disk_usage_fn  # legacy compatibility; no available-space gate
     cases_manifest, cases_sha = load_case_manifest()
     image_doc, image_sha = load_image_manifest()
     selected = explicit_cases(cases_manifest)
@@ -1599,8 +1598,8 @@ def run(args, *, env=None, image_inspect=None, image_manifest=None,
         snapshot=None, clock=None, sleep=None, audit=None,
         bind_container=None, stop_cid_fn=None,
         wall=None, live_watchdog_check=None, postbuild_receipt_sha256=None,
-        copy_overlay_root=None, disk_usage_fn=None, disk_usage=None, **_legacy):
-    del disk_usage_fn, disk_usage, _legacy
+        copy_overlay_root=None, disk_usage_fn=None):
+    del disk_usage_fn  # legacy compatibility; no available-space gate
     manifest = prepare(args, image_inspect=image_inspect,
                        image_manifest=image_manifest, store_conf=store_conf,
                        wall=wall,

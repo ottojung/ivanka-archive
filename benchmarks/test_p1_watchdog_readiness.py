@@ -151,6 +151,31 @@ class WatchdogReadinessTests(unittest.TestCase):
         self.assertFalse(plan.get("armed", False))
 
 
+class LiveWatchdogReadbackTests(unittest.TestCase):
+    """Read-only readback of the actually deployed s6 watchdog service.
+
+    Skipped on hosts without the live layout so hermetic CI stays green.
+    Nothing here arms, installs, writes a lease/STOP, or touches an arm.
+    """
+
+    @unittest.skipUnless(
+        (Path(w.S6_SCAN_DIR) / w.SERVICE_NAME).is_symlink()
+        and (Path(w.S6_SERVICE_DIR) / w.SERVICE_NAME / "run").is_file(),
+        "live s6 watchdog layout not present")
+    def test_deployed_run_script_matches_exact_head_and_cli_sha(self):
+        result = w.probe_service_layout()  # default pins, real deployed script
+        self.assertTrue(result["ready"], result)
+        checks = result["checks"]
+        self.assertTrue(checks["service_head_pinned"])
+        self.assertTrue(checks["code_cli_pinned"])
+        self.assertTrue(checks["pins_match"])
+        self.assertTrue(checks["armed"])
+        self.assertEqual(w.default_expected()["watchdog_service_head"],
+                         "44d2fe4704a61a324e1cbbcc939a4e6c458db1a7")
+        self.assertEqual(w.default_expected()["watchdog_cli_sha256"],
+                         "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -107,7 +107,7 @@ SOURCE_PINS = {
     "PR536": {
         "state": "merged",
         "head": "6e6886a824a7cb0f1b812f1c24c233f8100a9d8b",
-        "merge_commit": "405543b25b1a7893383ff4597873383db7ad853e",
+        "merge_commit": "091f56275ae823cb3291b81dbdf016fcf16c3ea0",
     },
 }
 # Retained for callers that only need the exact source heads (never deployment).
@@ -119,9 +119,9 @@ DEPENDENCIES = {name: pin["head"] for name, pin in SOURCE_PINS.items()}
 # than assumed equal. These digests were recomputed in that deployed tree.
 DEPLOYED_PINS = {
     "guard_source_head": "6e6886a824a7cb0f1b812f1c24c233f8100a9d8b",
-    "deployed_root_head": "405543b25b1a7893383ff4597873383db7ad853e",
-    "px_service_head": "405543b25b1a7893383ff4597873383db7ad853e",
-    "watchdog_service_head": "405543b25b1a7893383ff4597873383db7ad853e",
+    "deployed_root_head": "091f56275ae823cb3291b81dbdf016fcf16c3ea0",
+    "px_service_head": "091f56275ae823cb3291b81dbdf016fcf16c3ea0",
+    "watchdog_service_head": "091f56275ae823cb3291b81dbdf016fcf16c3ea0",
     "guard_sha256": {
         "natural_exit_sha256":
             "f7f6028273a5d7775b8d4ca6139e9659ca475a0aa36a3d12b1a736e429202cd6",

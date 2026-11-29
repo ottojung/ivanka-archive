@@ -25,7 +25,7 @@ from benchmarks.fail_closed_guard import heartbeat, lease, proc, watchdog_contra
 
 from . import px_guard_source as guard_source
 
-OLD_HEAD = "405543b25b1a7893383ff4597873383db7ad853e"
+OLD_HEAD = "091f56275ae823cb3291b81dbdf016fcf16c3ea0"
 OLD_ROOT = "/workspace/ivanka-guard-pr536-staged-20261126"
 NEW_ROOT = "/workspace/ivanka-guard-pr535-staged-20261127"
 

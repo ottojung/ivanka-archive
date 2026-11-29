@@ -546,6 +546,35 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("NO-GO", manifest["guard_status"])
         self.assertFalse(manifest["truth_used_at_assembly_time"])
 
+    def test_run_ignores_raising_disk_probe_intent_018(self):
+        """No available-space query may gate run, even if the probe raises."""
+        args = self.args()
+        graphroot = "/workspace/px/store"
+        with mock.patch.object(runner, "verify_pins", return_value=True), \
+             mock.patch.object(runner, "pinned_podman_env",
+                               return_value={"CONTAINERS_STORAGE_CONF": "/pinned"}), \
+             mock.patch.object(runner, "verify_px_store_binding",
+                               return_value={"storage_conf": str(args.storage_conf),
+                                             "storage_conf_sha256": "f" * 64,
+                                             "graphroot": graphroot}), \
+             mock.patch.object(runner, "verify_shared_px_boundary",
+                               return_value={"shared": True}), \
+             mock.patch.object(runner, "verify_image_contract",
+                               return_value={"labels": {}, "parent": runner.PARENT_IMAGE}), \
+             mock.patch.object(runner, "verify_image_layer_contract",
+                               return_value={"verified": True, "entries": {}}), \
+             mock.patch.object(runner.subprocess, "Popen",
+                               side_effect=AssertionError("spawn in check mode")):
+            summary = runner.run(
+                args,
+                disk_usage_fn=lambda _p: (_ for _ in ()).throw(
+                    OSError("statvfs unavailable")),
+                live_watchdog_check=lambda *a, **k: {"ready": True},
+                copy_overlay_root=self.root)
+        self.assertFalse(summary["spawned"])
+        manifest = json.loads((self.out / "prepared_manifest.json").read_text())
+        self.assertEqual(manifest["disk_admission"]["gate"], "removed_intent_018")
+
     @staticmethod
     def _portable_contract_inspect(labels, image=IMAGE):
         """Read-only fake Podman inspect for the portable one-layer image.
@@ -644,7 +673,31 @@ class PrepareTests(unittest.TestCase):
                 runner.prepare(args, image_inspect=inspect,
                                copy_overlay_root=self.root)
 
+    def test_prepare_ignores_raising_disk_probe_intent_018(self):
+        """No available-space query may gate prepare, even if the probe raises."""
+        args = self.args()
+        graphroot = "/workspace/px/store"
+        with mock.patch.object(runner, "verify_pins", return_value=True), \
+             mock.patch.object(runner, "pinned_podman_env",
+                               return_value={"CONTAINERS_STORAGE_CONF": "/pinned"}), \
+             mock.patch.object(runner, "verify_px_store_binding",
+                               return_value={"storage_conf": str(args.storage_conf),
+                                             "storage_conf_sha256": "f" * 64,
+                                             "graphroot": graphroot}), \
+             mock.patch.object(runner, "verify_shared_px_boundary",
+                               return_value={"shared": True}), \
+             mock.patch.object(runner, "verify_image_contract",
+                               return_value={"labels": {}, "parent": runner.PARENT_IMAGE}), \
+             mock.patch.object(runner, "verify_image_layer_contract",
+                               return_value={"verified": True, "entries": {}}):
+            manifest = runner.prepare(
+                args, copy_overlay_root=self.root,
+                disk_usage_fn=lambda _p: (_ for _ in ()).throw(
+                    OSError("statvfs unavailable")))
+        self.assertEqual(manifest["disk_admission"]["gate"], "removed_intent_018")
 
+
+class PhysicalCanaryTests(unittest.TestCase):
     def test_staging_keeps_truth_out_and_pins_reads(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
