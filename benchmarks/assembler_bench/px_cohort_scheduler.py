@@ -27,6 +27,61 @@ RECEIPT_SCHEMA = "ivanka.px.case.receipt.v1"
 CHECKPOINT_SCHEMA = "ivanka.px.cohort.checkpoint.v1"
 INDEX_SCHEMA = "ivanka.px.case.receipt-index.v1"
 RESULT_SCHEMA = "ivanka.exploratory.per-sample.v1"
+# Reference-based MiCall remap is a NONQUALIFYING diagnostic arm. Founder
+# priority: P1 owns the worker first; while PX runs, a runnable missing remap
+# arm is dispatched before any ordinary PX arm. It never enters qualification.
+REMAP_TOOL_ID = "micall-remap"
+REMAP_REGISTRY_NAME = "remap-scheduling-registry.json"
+REMAP_RECEIPT_DIR = "remap/receipts"
+REMAP_TERMINAL_STATUSES = frozenset(("measured", "failed", "unavailable"))
+# Founder correction 2026-11-29: remap requires the ORIGINAL frozen upstream
+# MiCall BASE image with an INDEPENDENT attestation of its exact identity and
+# installed source. The coordinator/YCFl misidentified da795bbb as that base;
+# it is explicitly FORBIDDEN, as is any image carrying the real
+# org.ottojung.micall.assembler=ivanka label. The live config has only a
+# maintainer label; no OCI revision label is invented or required. Remap stays
+# DISABLED until a valid contract and a separate installed-source proof exist.
+REMAP_BASE_CONTRACT_SCHEMA = "ivanka.px.remap.frozen-base.v1"
+REMAP_FORBIDDEN_FIELD = "forbidden_image_ids"
+REMAP_OLD_IMAGE_ID = (
+    "da795bbdbfbdd3c735c59d0ee008dae1781c68268b24298235e6b2cfe50a23ad")
+# Operator-verified upstream SLSA source revision for ghcr.io/cfe-lab/micall.
+REMAP_UPSTREAM_SOURCE_COMMIT = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+# Exact public upstream artifacts from the independent registry, found
+# 2026-11-29. These are PINNED here; a caller-supplied self-consistent digest
+# chain for different bytes is never accepted.
+REMAP_UPSTREAM_MANIFEST_SHA256 = (
+    "d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda")
+REMAP_UPSTREAM_CONFIG_SHA256 = (
+    "e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d")
+REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256 = (
+    "dea411c52ee76b148ef637807107074769251d1ebc426179ca7e6d1a3aa2c686")
+REMAP_UPSTREAM_SLSA_SHA256 = (
+    "cf986fb2296e040a39d5d80e4663b04d23d37c57ca5cefaa3b284b8f0f4a2b82")
+# Rootfs diff_ids identity only -- this is NOT an installed-source proof.
+REMAP_UPSTREAM_ROOTFS_LAYERS_SHA256 = (
+    "b71f0cf015ca8186bed86356a5fd41997a8a67b7be872d1ac9c60ca173e98d09")
+REMAP_UPSTREAM_SOURCE_URL = "https://github.com/cfe-lab/MiCall"
+REMAP_UPSTREAM_WORKFLOW_REF = (
+    "cfe-lab/MiCall/.github/workflows/build-and-test.yml@refs/heads/master")
+REMAP_UPSTREAM_WORKFLOW_SHA = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+# The live config has only a maintainer label. The real assembler namespace is
+# org.ottojung.micall.assembler; no oci_revision label is invented or required.
+REMAP_LABEL_ASSEMBLER = "org.ottojung.micall.assembler"
+REMAP_INSTALLED_PROOF_SCHEMA = "ivanka.px.remap.installed-source.v1"
+REMAP_INSTALLED_PROOF_METHOD = "in-image-source-bytes-v1"
+# R001's private historic receipt and recovery record are preserved as
+# evidence only. Founder correction: R001 must be rerun under the independently
+# attested frozen upstream base; the old image/recovery does NOT skip it.
+REMAP_RECOVERED_RECORD_SHA = "78ff052721499af9c1129d62e14b22d6bce000f8ac7353f4a5b5b33dff64e263"
+SITE_EVIDENCE = (Path(__file__).resolve().parents[2]
+                 / "site" / "bench" / "data" / "assembler-evidence.json")
+# Startup/no-CID outcomes are infrastructure deferrals, never scientific
+# terminal evidence for a remap arm. The original receipt stays preserved.
+REMAP_INFRA_FAILURE_REASONS = frozenset((
+    "missing_exit_status", "watchdog_failed", "heartbeat_missing",
+    "authorization_rejected", "exclusive_slot", "reserve",
+    "startup_not_ready", "identity_lost"))
 
 PHYSICAL_COUNT = 198
 SYNTHETIC_COUNT = 464
@@ -35,6 +90,7 @@ EXPECTED_COUNTS = {"physical": PHYSICAL_COUNT, "synthetic": SYNTHETIC_COUNT}
 COHORTS = ("physical", "synthetic")
 ALIAS = re.compile(r"^PX-([RH])([0-9]{3})\Z")
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
+HASH40 = re.compile(r"^[a-f0-9]{40}\Z")
 PRIVATE = re.compile(r"/workspace/|/home/|\.fastq|patient[-_]?id", re.IGNORECASE)
 # Keys that could let truth or a scoring reference steer an assembler arm.
 FORBIDDEN_CASE_KEYS = re.compile(
@@ -506,6 +562,395 @@ def record_outcome(root, arm, output_path, outcome, seconds=None, peak_rss=None,
     return _write_canonical_receipt(root, arm, receipt)
 
 
+def remap_registry_path(root):
+    """Persistent, opt-in remap scheduling registry beside the PX receipts."""
+    return Path(root) / REMAP_REGISTRY_NAME
+
+
+def remap_receipt_path(root, alias):
+    """Reuse the guarded remap controller's immutable per-case receipt."""
+    return Path(root) / REMAP_RECEIPT_DIR / (alias + ".json")
+
+
+def verify_remap_receipt_data(receipt, arm):
+    """Validate a complete guarded receipt against an exact arm identity."""
+    from . import remap_runner
+    if not isinstance(receipt, dict):
+        return None
+    alias = arm["alias"]
+    inputs, image, source = (receipt.get("inputs"), receipt.get("image"),
+                             receipt.get("source"))
+    expected_cohort = ("real" if arm["cohort"] == "physical" else "synthetic")
+    image_digest = arm.get("image_sha256")
+    expected_digest = arm.get("image_digest") or remap_runner.IMAGE_DIGEST
+    wrong_image = (not isinstance(image, dict)
+                   or image.get("id") == REMAP_OLD_IMAGE_ID
+                   or image.get("id") != image_digest
+                   or image.get("digest") != expected_digest
+                   or (isinstance(image.get("labels"), dict)
+                       and image["labels"].get(REMAP_LABEL_ASSEMBLER)
+                       == "ivanka")
+                   or "sha256" in image)
+    wrong_source = (not isinstance(source, dict)
+                    or source.get("commit") != arm.get("source_commit"))
+    infra_no_cid = (receipt.get("status") == "failed"
+                    and receipt.get("failure_reason")
+                    in REMAP_INFRA_FAILURE_REASONS)
+    binding = inputs.get("original_input_binding") if isinstance(inputs, dict) else None
+    wrong_binding = False
+    if binding is not None:
+        from . import remap_guarded_exec as gexec
+        wrong_binding = (not isinstance(binding, dict)
+                         or binding.get("alias") != alias
+                         or binding.get("cohort") != expected_cohort
+                         or binding.get("source_verified") is not True
+                         or binding.get("original_manifest_sha256")
+                         != gexec.ORIGINAL_MANIFEST_SHA256
+                         or binding.get("read_sha256")
+                         != inputs.get("read_sha256"))
+    if (receipt.get("schema") != remap_runner.RECEIPT_SCHEMA
+            or receipt.get("alias") != alias
+            or receipt.get("cohort") != expected_cohort
+            or receipt.get("status") not in REMAP_TERMINAL_STATUSES
+            or receipt.get("qualification_claim") != "NONE"
+            or receipt.get("de_novo") is not False
+            or not isinstance(inputs, dict) or wrong_image or wrong_source
+            or wrong_binding
+            # The CLI binds a ONE-case manifest (runner.input_manifest([case])),
+            # not the whole-cohort registry manifest. Verify that exact digest.
+            or inputs.get("canonical_manifest_sha256")
+            != arm.get("manifest_sha256")
+            or inputs.get("read_sha256") != arm.get("input_sha256")
+            or infra_no_cid):
+        return None
+    binding = dict(receipt)
+    binding.pop("receipt_sha256", None)
+    if receipt.get("receipt_sha256") != remap_runner.digest(binding):
+        return None
+    return receipt
+
+
+def verify_remap_receipt(root, arm):
+    """Read and validate the immutable receipt published for one remap arm."""
+    path = remap_receipt_path(root, arm["alias"])
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        receipt = json.loads(path.read_bytes())
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return verify_remap_receipt_data(receipt, arm)
+
+
+def verify_installed_source_proof(path, file_sha256, contract):
+    """Require a SEPARATE genuine locally verified installed-source proof.
+
+    Rootfs diff_ids identity is NOT installed-source proof. This durable record
+    must come from an in-image byte comparison against the exact frozen upstream
+    source; the registry row must hash it independently. A caller-supplied
+    self-consistent record for any other image, source or workflow is rejected.
+    """
+    if (not isinstance(contract, dict)
+            or contract.get("installed_source_proof_sha256") != file_sha256
+            or path.is_symlink()):
+        return False
+    try:
+        proof = json.loads(path.read_bytes())
+    except (OSError, ValueError, TypeError):
+        return False
+    if (not isinstance(proof, dict)
+            or proof.get("schema") != REMAP_INSTALLED_PROOF_SCHEMA
+            or proof.get("image_id") != REMAP_UPSTREAM_CONFIG_SHA256
+            or proof.get("oci_digest") != REMAP_UPSTREAM_MANIFEST_SHA256
+            or proof.get("source_commit") != REMAP_UPSTREAM_SOURCE_COMMIT
+            or proof.get("workflow_sha") != REMAP_UPSTREAM_WORKFLOW_SHA
+            or proof.get("verification_method") != REMAP_INSTALLED_PROOF_METHOD
+            or proof.get("verified_in_image") is not True):
+        return False
+    from . import remap_runner
+    expected_files = {
+        "sample.py": remap_runner.SAMPLE_PY_SHA256,
+        "projects.json": remap_runner.PROJECTS_JSON_SHA256,
+    }
+    observed = proof.get("source_files_sha256")
+    return (isinstance(observed, dict)
+            and all(observed.get(name) == digest
+                    for name, digest in expected_files.items()))
+
+
+def validate_remap_base_contract(registry):
+    """Fail closed unless the exact independently attested upstream base binds.
+
+    All four artifact hashes are pinned in this module, never taken from the
+    caller: a self-consistent chain for other bytes is rejected. The manifest
+    config descriptor, attestation layer and subject descriptors must point at
+    those exact bytes; SLSA provenance must name the exact source URL, workflow
+    ref and workflow SHA; config labels must be maintainer-only; and a separate
+    locally verified installed-source proof is required. The rootfs diff_ids
+    hash is only rootfs identity, explicitly not an installed-source proof.
+    """
+    image = registry.get("image") if isinstance(registry, dict) else None
+    contract = (registry.get("base_contract")
+                if isinstance(registry, dict) else None)
+    forbidden = contract.get(REMAP_FORBIDDEN_FIELD) if isinstance(contract, dict) else None
+    if (not isinstance(image, dict)
+            or not SHA256.fullmatch(str(image.get("sha256") or ""))
+            or image["sha256"] == REMAP_OLD_IMAGE_ID
+            or (isinstance(image.get("labels"), dict)
+                and image["labels"].get(REMAP_LABEL_ASSEMBLER) == "ivanka")
+            or not isinstance(contract, dict)
+            or contract.get("schema") != REMAP_BASE_CONTRACT_SCHEMA
+            or not isinstance(forbidden, list)
+            or REMAP_OLD_IMAGE_ID not in forbidden
+            or any(not SHA256.fullmatch(str(value or "")) for value in forbidden)
+            or image["sha256"] in forbidden):
+        return False
+    # Caller-declared digests must agree with the pins; they never define them.
+    if (image["sha256"] != REMAP_UPSTREAM_CONFIG_SHA256
+            or contract.get("upstream_base_image_sha256")
+            != REMAP_UPSTREAM_CONFIG_SHA256
+            or contract.get("upstream_base_oci_digest")
+            != REMAP_UPSTREAM_MANIFEST_SHA256
+            or contract.get("oci_digest") != REMAP_UPSTREAM_MANIFEST_SHA256
+            or contract.get("slsa_sha256") != REMAP_UPSTREAM_SLSA_SHA256
+            or contract.get("attestation_manifest_sha256")
+            != REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256
+            or contract.get("rootfs_layers_sha256")
+            != REMAP_UPSTREAM_ROOTFS_LAYERS_SHA256
+            or contract.get("upstream_source_commit")
+            != REMAP_UPSTREAM_SOURCE_COMMIT):
+        return False
+    path_fields = ("manifest_path", "config_path", "attestation_manifest_path",
+                   "slsa_path", "installed_source_proof_path")
+    if any(not isinstance(contract.get(field), str) or not contract[field]
+           for field in path_fields):
+        return False
+    expected_hashes = {
+        "manifest": REMAP_UPSTREAM_MANIFEST_SHA256,
+        "config": REMAP_UPSTREAM_CONFIG_SHA256,
+        "attestation_manifest": REMAP_UPSTREAM_ATTEST_MANIFEST_SHA256,
+        "slsa": REMAP_UPSTREAM_SLSA_SHA256,
+    }
+    try:
+        digests = {}
+        for name in path_fields:
+            path = Path(contract[name])
+            if path.is_symlink():
+                return False
+            digests[name[:-5]] = sha256_file(path)
+        if any(digests[name] != digest
+               for name, digest in expected_hashes.items()):
+            return False
+        manifest = json.loads(Path(contract["manifest_path"]).read_bytes())
+        config = json.loads(Path(contract["config_path"]).read_bytes())
+        att = json.loads(Path(contract["attestation_manifest_path"]).read_bytes())
+        slsa = json.loads(Path(contract["slsa_path"]).read_bytes())
+        descriptor = manifest.get("config") if isinstance(manifest, dict) else None
+        if (not isinstance(descriptor, dict)
+                or descriptor.get("digest")
+                != "sha256:" + REMAP_UPSTREAM_CONFIG_SHA256):
+            return False
+        subject = att.get("subject") if isinstance(att, dict) else None
+        layers = att.get("layers") if isinstance(att, dict) else None
+        if (not isinstance(subject, dict)
+                or subject.get("digest")
+                != "sha256:" + REMAP_UPSTREAM_MANIFEST_SHA256
+                or not isinstance(layers, list) or not layers):
+            return False
+        if any((not isinstance(layer, dict)
+                or layer.get("digest")
+                != "sha256:" + REMAP_UPSTREAM_SLSA_SHA256)
+               for layer in layers):
+            return False
+        labels = (config.get("config") or {}).get("Labels") \
+            if isinstance(config, dict) else None
+        if (not isinstance(labels, dict) or set(labels) != {"maintainer"}
+                or not isinstance(labels["maintainer"], str)
+                or not labels["maintainer"].strip()
+                or REMAP_LABEL_ASSEMBLER in labels
+                or labels.get("assembler") == "ivanka"):
+            return False
+        diff_ids = config["rootfs"]["diff_ids"]
+        rootfs_layers = hashlib.sha256(
+            (json.dumps(diff_ids, sort_keys=True,
+                        separators=(",", ":")) + "\n").encode()).hexdigest()
+        if rootfs_layers != REMAP_UPSTREAM_ROOTFS_LAYERS_SHA256:
+            return False
+        subjects = slsa.get("subject")
+        if (not isinstance(slsa, dict)
+                or slsa.get("predicateType") != "https://slsa.dev/provenance/v1"
+                or not isinstance(subjects, list)
+                or not any(isinstance(item, dict)
+                           and (item.get("digest") or {}).get("sha256")
+                           == REMAP_UPSTREAM_MANIFEST_SHA256
+                           for item in subjects)):
+            return False
+        definition = ((slsa.get("predicate") or {}).get("buildDefinition") or {})
+        params = definition.get("externalParameters") or {}
+        root = (params.get("request") or {}).get("root") or {}
+        vcs = (root.get("request") or {}).get("args") or {}
+        internal = definition.get("internalParameters") or {}
+        if (vcs.get("vcs:source") != REMAP_UPSTREAM_SOURCE_URL
+                or vcs.get("vcs:revision") != REMAP_UPSTREAM_SOURCE_COMMIT
+                or internal.get("github_workflow_ref")
+                != REMAP_UPSTREAM_WORKFLOW_REF
+                or internal.get("github_workflow_sha")
+                != REMAP_UPSTREAM_WORKFLOW_SHA):
+            return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+    return verify_installed_source_proof(
+        Path(contract["installed_source_proof_path"]),
+        digests["installed_source_proof"], contract)
+
+
+def remap_registry(root):
+    path = remap_registry_path(root)
+    if not path.is_file() or path.is_symlink():
+        return None, None
+    try:
+        from . import remap_diagnostic
+        registry = remap_diagnostic.validate_registry(json.loads(path.read_bytes()))
+        if not validate_remap_base_contract(registry):
+            return None, sha256_file(path)  # frozen-base contract absent: BLOCKED
+        return registry, sha256_file(path)
+    except (OSError, ValueError, TypeError, UnicodeError):
+        return None, None
+
+
+def verified_remap_recovery(alias, evidence_path=None):
+    """Skip a case ONLY when published evidence proves a retained recovery.
+
+    R001's guarded execution and score recovery were published in main; a
+    re-run would be needless. Every pinned field must match the published
+    neutral evidence and the retained recovery-record digest. Any missing or
+    drifted field fails closed (the alias stays queued).
+    """
+    if alias != "R001":
+        return False
+    path = Path(evidence_path) if evidence_path is not None else SITE_EVIDENCE
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        evidence = json.loads(path.read_bytes())
+        remap = next(row for row in evidence["assemblers"]
+                     if row.get("id") == REMAP_TOOL_ID)
+        case = next(row for row in remap["cases"]
+                    if row.get("canonical_alias") == alias)
+    except (OSError, ValueError, TypeError, KeyError, StopIteration):
+        return False
+    expected = {
+        "measurement_origin": "retained-run-recovery",
+        "recovery_record_sha256": REMAP_RECOVERED_RECORD_SHA,
+        "original_receipt_sha256": (
+            "c9c68ba8ec9d924e6d59bfe9d7dfff999bc5c6211ff0ee2a8e5ecdcbe8e2a3f8"),
+        "output_sha256": (
+            "b981c636227dc2d7ab4dd677cbd845325c683a42ecf8eca4917bc40a995b179e"),
+        "source_commit": "8458f9e5d34c39a6694b1fb6a40e055d7ce89553",
+        "reference_panel_sha256": (
+            "018f6ab2e28a6abbbc2ba9dbaa522a42c8c45531276530a8956489f8e21cc4a8"),
+        "timer_source_sha256": (
+            "c5baab15b8c54f27b5cfbaf459f8647707e1e9618577b803ee3440e3e661eb4e"),
+    }
+    if any(case.get(key) != value for key, value in expected.items()):
+        return False
+    if case.get("score") != 1005.0 or case.get("runtime_seconds") != 599.944011035:
+        return False
+    reads = case.get("input_sha256") or {}
+    return (reads.get("R1") ==
+            "680e9daf815205f166731de6b986bce3a67a1f4a83fee5dffce6b0bb7dd41862"
+            and reads.get("R2") ==
+            "95717103a1462813a1e05bda79b75e82f165976c62b8fd7d178cb69ca39f468f")
+
+
+def remap_candidates(root, case_hashes=None, source=None, site_evidence=None):
+    """Build all 662 exact remap arm identities.
+
+    Each arm binds its OWN read pair, its one-case plan manifest digest
+    (``runner.input_manifest([case])``), and for synthetic cases its own
+    pinned hidden-truth manifest/fasta hash from the verified v6 cohort. An
+    absent read hash or truth pin is rejected, never queued.
+    """
+    from types import SimpleNamespace
+    from . import remap_runner as rr
+    registry, registry_sha = remap_registry(root)
+    if registry is None or not registry["enabled"]:
+        return [], registry_sha
+
+    if sha256_file(SYNTHETIC_COHORT) != SYNTHETIC_COHORT_SHA256:
+        raise ValueError("original v6 synthetic cohort SHA256 changed")
+    cohort_rows = json.loads(SYNTHETIC_COHORT.read_bytes())["cases"]
+    # Bind by exact case id: canonical H-alias order is NOT cohort row order.
+    synthetic_truth = {}
+    for row in cohort_rows:
+        truth = row["sha256"].get("hidden-truth/haplotypes.fasta")
+        if SHA256.fullmatch(str(truth or "")):
+            synthetic_truth[row["id"]] = truth
+    source_cases = {}
+    if source is not None:
+        for case in source.cases("synthetic"):
+            source_cases[case.alias.replace("PX-", "", 1)] = case
+
+    arms = []
+    for cohort, prefix, count in (("physical", "R", PHYSICAL_COUNT),
+                                  ("synthetic", "H", SYNTHETIC_COUNT)):
+        cohort_manifest = registry["inputs"]["real" if cohort == "physical"
+                                    else "synthetic"]
+        for index in range(1, count + 1):
+            alias = f"{prefix}{index:03d}"
+            hashes = (case_hashes or {}).get(
+                ("physical" if cohort == "physical" else "synthetic",
+                 "PX-" + alias))
+            if (not isinstance(hashes, dict)
+                    or not SHA256.fullmatch(str(hashes.get("R1") or ""))
+                    or not SHA256.fullmatch(str(hashes.get("R2") or ""))):
+                continue  # absent hash: reject, do not queue
+            pair = SimpleNamespace(alias=alias,
+                                   cohort=("real" if cohort == "physical"
+                                           else "synthetic"),
+                                   r1_sha256=hashes["R1"],
+                                   r2_sha256=hashes["R2"])
+            truth_manifest = truth_fasta = truth_sha = None
+            if cohort == "synthetic":
+                case = source_cases.get(alias)
+                pinned = synthetic_truth.get(case.source_id) if case else None
+                if pinned is None or case is None:
+                    continue  # per-case truth pin absent: reject
+                case_dir = case.r1.parent.parent
+                truth_manifest = case_dir / "manifest.json"
+                truth_fasta = case_dir / "hidden-truth" / "haplotypes.fasta"
+                if (not truth_manifest.is_file()
+                        or not truth_fasta.is_file()):
+                    continue  # per-case truth artifact absent: reject
+                manifest = json.loads(truth_manifest.read_bytes())
+                truth_sha = manifest["sha256"].get(
+                    "hidden-truth/haplotypes.fasta")
+                if truth_sha != pinned or sha256_file(truth_fasta) != pinned:
+                    continue  # truth binding drift: reject
+            arms.append({
+                "tool_id": REMAP_TOOL_ID, "cohort": cohort, "alias": alias,
+                "input_sha256": {"R1": hashes["R1"], "R2": hashes["R2"]},
+                "manifest_sha256": rr.input_manifest([pair]),
+                "cohort_manifest_sha256": cohort_manifest,
+                "source_commit": registry["source_commit"],
+                "image_sha256": registry["image"]["sha256"],
+                "image_digest": REMAP_UPSTREAM_MANIFEST_SHA256,
+                "expected_source_commit":
+                    registry["base_contract"]["upstream_source_commit"],
+                "truth_manifest": str(truth_manifest) if truth_manifest else None,
+                "truth_fasta": str(truth_fasta) if truth_fasta else None,
+                "truth_sha256": truth_sha})
+    return arms, registry_sha
+
+
+def remap_pending(root, arms):
+    """All 662 runnable remap arms (198 physical + 464 synthetic) missing a
+    bound terminal receipt. Both cohorts are scheduled continuously under the
+    coordinator's bounded grant; ordinary PX backfills whenever remap defers.
+    """
+    return [arm for arm in arms if verify_remap_receipt(root, arm) is None]
+
+
 def build_plan(registry, source, root, *, provenance_root=None):
     """Order physical before synthetic for every eligible assembler.
 
@@ -543,6 +988,13 @@ def build_plan(registry, source, root, *, provenance_root=None):
         "arm_identities": [_arm_identity(arm) for arm in arms],
         "pending_arms": len(pending), "pending": pending,
     }
+    remap_all, remap_registry_sha = remap_candidates(root, case_hashes, source)
+    # Additive plan fields only: _plan_digest() deliberately binds the same
+    # ordinary arm identities as before, so an existing checkpoint stays valid.
+    plan["remap_arms"] = remap_all
+    plan["remap_all_ids"] = [receipt_id(arm) for arm in remap_all]
+    plan["remap_pending"] = remap_pending(root, remap_all)
+    plan["remap_registry_sha256"] = remap_registry_sha
     _assert_public(plan)
     return plan
 
@@ -589,9 +1041,13 @@ def resume(plan, root):
         completed = set(state.get("completed", []))
         known = set(plan.get("accepted_ids", [])) | {
             receipt_id(arm) for arm in plan["pending"]}
+        known |= set(plan.get("remap_all_ids", []))
         if not completed <= known:
             raise ValueError("PX checkpoint claims an unknown arm")
-    pending = []
+    # Founder order: a runnable missing remap arm outranks every ordinary PX
+    # arm. A blocked/disabled registry or a finished remap cohort yields none,
+    # so ordinary backfill resumes unchanged.
+    pending = remap_pending(root, plan.get("remap_arms", []))
     for arm in plan["pending"]:
         receipt = verify_receipt(root, arm)
         if (not _receipt_accepted(receipt)

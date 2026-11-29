@@ -21,6 +21,7 @@ HANDOFF_SCHEMA = "ivanka.px.supervisor.handoff.v1"
 PX_BOARD = "V9roZ0y80gjXs7WrOCgNbH-moral"
 IMAGE_AGENT = "1D79tewyrbAaSBjpKyQzmY-curtis"
 STOP_FILE = "STOP"
+PRIORITY_PX_TOOLS = frozenset(("savage-denovo", "micall-remap", "unicycler"))
 
 
 class HandoffRequired(Exception):
@@ -90,24 +91,23 @@ def verify_handoff(root, registry, tool, *, provenance_root=None):
 
 
 def balanced_pending(plan, pending):
-    """Dispatch least-complete tools first, without changing plan identity.
+    """Catch up the least-complete admitted methods, with priority at parity.
 
-    Pending is the receipt-authoritative result of resume(). All tools in
-    a cohort share the same denominator. Count accepted terminal arms as
-    expected minus pending; a retryable infrastructure failure stays pending.
-    Keep canonical alias order within each tool and registry order for ties.
-    The original plan (including its digest) is never modified.
+    All methods have the same expected case count per cohort, so a longer
+    remaining queue means less completed work. Priority methods win ties,
+    but cannot monopolize the worker once they have caught up.
+    Physical precedes synthetic. P1 STOP remains outside this ordering.
+    Unavailable methods have no eligible queue and do not block others.
     """
     tools = plan["tools"]
     for cohort in sched.COHORTS:
         queues = {tool: deque() for tool in tools}
         for arm in pending:
-            if arm["cohort"] == cohort:
+            if arm["cohort"] == cohort and arm["tool_id"] in queues:
                 queues[arm["tool_id"]].append(arm)
         while any(queues.values()):
-            # Larger remaining count means fewer finished arms. max() keeps
-            # the first registry-order tool on equal counts.
-            tool = max(tools, key=lambda name: len(queues[name]))
+            tool = max(tools, key=lambda name: (
+                len(queues[name]), name in PRIORITY_PX_TOOLS))
             yield queues[tool].popleft()
 
 
@@ -145,12 +145,21 @@ class BackgroundSupervisor:
                 raise HandoffRequired("no verified image-agent handoff for " + tool)
         pending = sched.resume(plan, self.root)
         completed, deferred = [], []
+        stopped = False
         for arm in balanced_pending(plan, pending):
-            if (self.root / STOP_FILE).is_file():
+            if self._stopped():
+                stopped = True
                 break
-            if self._run_arm(arm, plan, completed) == "deferred":
+            outcome = self._run_arm(arm, plan, completed)
+            if outcome == "stopped":
+                # The inner drain boundary may have observed a STOP that the
+                # owner retired before control returned here. Remember it so
+                # no later arm is dispatched and the status stays stopped.
+                stopped = True
+                break
+            if outcome == "deferred":
                 deferred.append(sched.receipt_id(arm))
-        status = "stopped" if (self.root / STOP_FILE).is_file() else (
+        status = "stopped" if (stopped or self._stopped()) else (
             "deferred" if deferred else "idle" if not pending else "advanced")
         return {"status": status, "completed": completed, "deferred": deferred,
                 "remaining": len(pending) - len(completed)}
@@ -190,6 +199,10 @@ class BackgroundSupervisor:
             sched.admit_arm(self.registry, self.baseline, self.root,
                             reserve_bytes)
 
+    def _stopped(self):
+        """Read the owner-bound drain sentinel at a single narrow boundary."""
+        return (self.root / STOP_FILE).is_file()
+
     def _run_runner(self, arm, case, reserve_bytes):
         # The reservation is part of the guarded execution contract. An
         # exception may occur after side effects; never retry an invocation
@@ -201,8 +214,12 @@ class BackgroundSupervisor:
         first = 1 if existing is None else existing.get("attempt", 1) + 1
         for attempt in range(first, sched.AUTHORIZED_EXTRA_ATTEMPT + 1):
             if attempt > sched.MAX_INFRA_ATTEMPTS:
-                if ((self.root / STOP_FILE).is_file()
-                        or authz.verify(self.root, arm) is None):
+                if self._stopped():
+                    # A drain armed after a previous terminal outcome is not
+                    # a completed arm. Leave the retry authorization untouched
+                    # and report the explicit boundary to the caller.
+                    return "stopped"
+                if authz.verify(self.root, arm) is None:
                     break
             prior = sched.verify_receipt(self.root, arm)
             dispatch_reserve, disk_decision = self._dispatch_reserve(arm, attempt)
@@ -228,6 +245,16 @@ class BackgroundSupervisor:
                 # worker lock before claim/spawn; fail closed before consuming
                 # any one-shot authorization.
                 self._locked_admit(dispatch_reserve)
+            # Drain boundary: a STOP may be armed after the pre-loop check,
+            # during admission/case resolution, or while the optional
+            # under-lock re-admission runs. Recheck immediately before
+            # consuming a one-shot authorization or dispatching any child.
+            # This is an advisory-filesystem check outside the launcher lock;
+            # a STOP armed in the remaining subsecond window before operate()
+            # takes that lock is a documented residual race, not a reason to
+            # weaken the dispatch contract here.
+            if self._stopped():
+                return "stopped"
             if attempt > sched.MAX_INFRA_ATTEMPTS:
                 # Consume the one-shot durably before any child can spawn; an
                 # interrupted dispatch must not be dispatchable again.
@@ -288,16 +315,24 @@ class BackgroundSupervisor:
 
     def _preserve_attempt(self, arm, attempt):
         output = self.root / "outputs" / (arm["tool_id"] + "-" + arm["alias"])
+        archive = (self.root / "outputs" / "attempts"
+                   / (arm["tool_id"] + "-" + arm["alias"]
+                      + f".attempt-{attempt:03d}"))
+        if output.is_symlink() or archive.is_symlink() or archive.parent.is_symlink():
+            raise ValueError("attempt output or archive is a symbolic link")
+        if archive.exists() and not archive.is_dir():
+            raise ValueError("preserved attempt is not a directory")
         if not output.exists():
             return
         if not output.is_dir():
             raise ValueError("canonical output is not a directory")
-        archive = (self.root / "outputs" / "attempts"
-                   / (arm["tool_id"] + "-" + arm["alias"]
-                      + f".attempt-{attempt:03d}"))
         if archive.exists():
-            # A preserved archive alongside a live output directory is an
-            # interrupted retry; moving one over the other would mix attempts.
+            # The previous dispatch may have already archived the failed
+            # attempt and then recreated an empty canonical directory before
+            # admission/spawn failed. Reuse ONLY that empty directory. Neither
+            # path is modified; any actual bytes remain an ambiguous conflict.
+            if not any(output.iterdir()):
+                return
             raise ValueError("attempt output already preserved")
         archive.parent.mkdir(parents=True, exist_ok=True)
         output.rename(archive)
