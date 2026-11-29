@@ -192,11 +192,12 @@ def render_invocations(*, plan_path, receipt_path, receipt_sha, out,
 
 
 def write_receipt(out, *, plan, result, image_digest, operator_confirm,
-                  root=None, verify=True):
+                  root=None, verify=True, source_commit=None):
     """Write a SHA-pinned postbuild receipt from an ACTUAL copy_overlay result."""
     if not isinstance(operator_confirm, str) or not operator_confirm.strip():
         raise ValueError("operator-confirm owner label required")
-    row = candidate_row(plan)
+    row = candidate_row(plan, source_commit=source_commit) \
+        if source_commit else candidate_row(plan)
     result = Path(result)
     result_sha = runner.sha256(result)
     image = runner.normalize_digest(image_digest)
@@ -262,6 +263,8 @@ def main(argv=None):
             p.add_argument("--image", required=True)
             p.add_argument("--out", required=True)
             p.add_argument("--operator-confirm", required=True)
+            p.add_argument("--source-commit", default=None,
+                           help="exact candidate row for multi-candidate plans")
         else:
             p.add_argument("--receipt", required=True)
             p.add_argument("--sha256", required=True)
@@ -292,7 +295,8 @@ def main(argv=None):
         plan = json.loads(Path(args.plan).read_text())
         receipt = write_receipt(
             args.out, plan=plan, result=args.result,
-            image_digest=args.image, operator_confirm=args.operator_confirm)
+            image_digest=args.image, operator_confirm=args.operator_confirm,
+            source_commit=args.source_commit)
         print(json.dumps({"path": str(receipt["path"]),
                           "sha256": receipt["sha256"]}, indent=1))
         return 0

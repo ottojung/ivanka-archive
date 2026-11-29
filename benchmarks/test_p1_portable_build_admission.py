@@ -8,6 +8,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from expanded import p1_bounded_pilot_runner as runner
 from expanded import p1_portable_build_admission as admission
@@ -150,6 +151,38 @@ class AdmissionTests(unittest.TestCase):
             admission.write_receipt(
                 namespace / "other", plan=self.plan, result=result,
                 image_digest="e" * 64, operator_confirm="owner-x", verify=True)
+
+    def test_receipt_selects_explicit_source_commit_intent_018(self):
+        """A multi-candidate plan must select the exact candidate row."""
+        namespace = self.root / "receipt-ns-explicit"
+        namespace.mkdir()
+        result = namespace / "copy-overlay-result.json"
+        result.write_text("{}")
+        other = dict(self.row, source_commit="b" * 40, role="period",
+                     portable_binary_path=str(self.root / "other-portable"),
+                     native_binary_path=str(self.root / "other-native"))
+        Path(other["portable_binary_path"]).write_bytes(b"other")
+        Path(other["native_binary_path"]).write_bytes(b"other-native")
+        plan = dict(self.plan, candidates=[self.row, other])
+        made = admission.write_receipt(
+            namespace, plan=plan, result=result,
+            image_digest="sha256:" + "e" * 64, operator_confirm="owner-x",
+            verify=False, source_commit="b" * 40)
+        self.assertEqual(made["doc"]["source_commit"], "b" * 40)
+        self.assertEqual(made["doc"]["portable_binary_sha256"],
+                         other["portable_binary_sha256"])
+
+    def test_receipt_cli_passes_source_commit(self):
+        argv = ["receipt", "--plan", "plan.json",
+                "--result", "result.json", "--image", "sha256:" + "e" * 64,
+                "--out", "out", "--operator-confirm", "owner-x",
+                "--source-commit", "b" * 40]
+        with mock.patch.object(admission, "write_receipt",
+                               return_value={"path": Path("r"), "sha256": "s"}) as w, \
+             mock.patch.object(Path, "read_text", return_value="{}"), \
+             mock.patch("sys.stdout"):
+            admission.main(argv)
+        self.assertEqual(w.call_args.kwargs["source_commit"], "b" * 40)
 
 
 if __name__ == "__main__":
