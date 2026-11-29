@@ -39,9 +39,38 @@ TOOL_ID = "micall-remap"
 LABEL = "MiCall remap"
 METHOD_KIND = "reference-based"
 NOT_APPLICABLE = "not applicable"
-# The diagnostic reuses the exact frozen clinical MiCall base. There is no
-# dedicated adapter branch: the truthful source identity is the pinned commit.
+# The diagnostic uses the exact frozen MiCall upstream BASE image directly.
+# Provenance is grounded in the SLSA/buildkit attestation bundle at
+# /workspace/ivanka-operator-base-image-attestation-20261129 (exact bytes):
+# manifest d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda,
+# config/image e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d,
+# subject pkg:docker/ghcr.io/cfe-lab/micall@7.18.0-680-g8458f9e5,
+# vcs.revision 8458f9e5d34c39a6694b1fb6a40e055d7ce89553, source cfe-lab/MiCall,
+# github_ref refs/heads/master (branch) as attested by cf986fb2296e04...
 FROZEN_SOURCE_COMMIT = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+BASE_IMAGE_MANIFEST_DIGEST = (
+    "sha256:d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda")
+BASE_IMAGE_ID = "e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d"
+BASE_IMAGE_DIGEST = BASE_IMAGE_MANIFEST_DIGEST
+BASE_SOURCE_COMMIT = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+BASE_SOURCE_BRANCH = "master"
+BASE_SOURCE_URL = "https://github.com/cfe-lab/MiCall/tree/8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+BASE_ATTESTATION_SHA256 = (
+    "cf986fb2296e040a39d5d80e4663b04d23d37c57ca5cefaa3b284b8f0f4a2b82")
+
+
+def neutral_provenance():
+    """Verified base-assembler build fields for the neutral remap roster."""
+    return {
+        "image_sha256": BASE_IMAGE_ID,
+        "image_digest": BASE_IMAGE_DIGEST,
+        "base_image_manifest_digest": BASE_IMAGE_MANIFEST_DIGEST,
+        "base_attestation_sha256": BASE_ATTESTATION_SHA256,
+        "source_commit": BASE_SOURCE_COMMIT,
+        "source_branch": BASE_SOURCE_BRANCH,
+        "source_url": BASE_SOURCE_URL,
+        "frozen_upstream_commit": FROZEN_SOURCE_COMMIT,
+    }
 
 # Mirrors the frozen original comparator roster used by the private physical
 # decision. It is duplicated deliberately: importing a private gate here
@@ -239,12 +268,7 @@ def default_roster_entry():
         "id": TOOL_ID,
         "name": LABEL,
         "status": "pending",
-        "provenance": {
-            "source_commit": FROZEN_SOURCE_COMMIT,
-            "source_branch": FROZEN_SOURCE_COMMIT,
-            "source_url": ("https://github.com/ottojung/MiCall/tree/"
-                           + FROZEN_SOURCE_COMMIT),
-        },
+        "provenance": neutral_provenance(),
         "cases": [],
     }
 
@@ -289,16 +313,15 @@ def ensure_default_roster(report):
         else:
             entry.setdefault("status", "pending")
         provenance = entry.setdefault("provenance", {})
-        provenance.setdefault("source_commit", FROZEN_SOURCE_COMMIT)
-        # No adapter fork exists; the pinned frozen commit is the honest
-        # source branch identity published in the provenance table. Treat an
-        # explicit null from older publications the same as absent.
-        if not provenance.get("source_branch"):
-            provenance["source_branch"] = (provenance.get("source_commit")
-                                           or FROZEN_SOURCE_COMMIT)
+        # Publish only independently attested base-image build fields. A
+        # commit is never masquerading as a branch, and an unknown branch or
+        # source pin stays blank instead of reusing the frozen-upstream hash.
+        for key, value in neutral_provenance().items():
+            if provenance.get(key) in (None, "", FROZEN_SOURCE_COMMIT):
+                provenance[key] = value
         entry.setdefault("cases", [])
         run.setdefault("tool_labels", {})[TOOL_ID] = LABEL
-        run.setdefault("images", {}).setdefault(TOOL_ID, None)
+        run.setdefault("images", {})[TOOL_ID] = neutral_provenance()["image_sha256"]
         for sample in run.get("samples", []):
             if not isinstance(sample, dict):
                 continue

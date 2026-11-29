@@ -565,6 +565,14 @@ def ingest(report, evidence, root, real_data, registry_path=None,
                 for name in sorted(index["entries"])}
     result = scrub(json.loads(json.dumps(evidence)))
     added = []
+    # Scheduler-produced remap receipts are admitted automatically through
+    # their own authenticated namespace; no manual data-only update is needed
+    # to make a new terminal diagnostic case visible in /bench/.
+    from . import remap_production_ingest as remap_ingest
+    result, remap_changes = remap_ingest.ingest_remap_receipts(
+        root=root, evidence=result, real_data=real_data)
+    added.extend(("micall-remap", "ingest", change)
+                 for change in remap_changes)
     assemblers = {item["id"]: item for item in result["assemblers"]}
     if registry_path and handoff_dir:
         incoming = []

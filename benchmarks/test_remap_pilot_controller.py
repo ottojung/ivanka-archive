@@ -829,6 +829,30 @@ class RealGuardedExecutionTests(unittest.TestCase):
         self.assertIsNone(receipt["score"])
 
 
+    def test_receipt_forwards_timing_identity_and_proven_rss(self):
+        plan = self.plan
+        run = self.realistic_run(plan, self.root / "out-r", self.root / "att-r")
+        run["timing_origin"] = "micall_in_container_monotonic_v1"
+        run["timing_sha256"] = "a" * 64
+        run["resource"]["peak_ram_method_version"] = \
+            "ivanka.px.whole-container-rss.v2"
+        with patch.object(ctl, "posthoc_score", return_value={
+            "schema": ctl.SCORING_SCHEMA, "method": "m", "cohort": "real",
+            "score": 1.0, "reference_panel_sha256": "f" * 64,
+            "best_reference": "x", "multitruth": None}):
+            receipt = ctl.execute_case(
+                ctl.PilotCase(case=self.case), plan=plan,
+                preflight_result=self.pre,
+                runner=lambda *a, **k: run, output_dir=self.root / "out-r",
+                attempt_dir=self.root / "att-r")
+        self.assertEqual(receipt["diagnostics"]["timing_origin"],
+                         "micall_in_container_monotonic_v1")
+        self.assertEqual(receipt["diagnostics"]["timing_sha256"], "a" * 64)
+        self.assertEqual(receipt["diagnostics"]["peak_ram_method_version"],
+                         "ivanka.px.whole-container-rss.v2")
+
+
+
 class LogDrainAndRetentionTests(unittest.TestCase):
     """Failed pre-bind launches must hash drained logs, never racing bytes."""
 
@@ -928,6 +952,49 @@ class WallTimingBindingTests(unittest.TestCase):
             "seconds": 599.944011035, "exit_code": 0}))
         self.assertEqual(gexec.wall_seconds_from_attempt(self.root),
                          599.944011035)
+
+    def test_wall_limit_and_exact_timing_bytes_are_bound(self):
+        raw = json.dumps({
+            "timing_origin": "micall_in_container_monotonic_v1",
+            "seconds": 599.944011035, "exit_code": 0}).encode()
+        (self.root / "timing.json").write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(gexec.wall_seconds_from_attempt(
+            self.root, wall_limit=2400, expected_sha256=digest), 599.944011035)
+        self.assertIsNone(gexec.wall_seconds_from_attempt(
+            self.root, wall_limit=100, expected_sha256=digest))
+        self.assertIsNone(gexec.wall_seconds_from_attempt(
+            self.root, wall_limit=2400, expected_sha256="0" * 64))
+        self.assertEqual(gexec.timing_digest_from_attempt(self.root), digest)
+
+    def test_timing_file_changed_between_hash_and_parse_fails_closed(self):
+        raw = json.dumps({
+            "timing_origin": "micall_in_container_monotonic_v1",
+            "seconds": 599.944011035, "exit_code": 0}).encode()
+        (self.root / "timing.json").write_bytes(raw)
+        tampered = json.dumps({
+            "timing_origin": "micall_in_container_monotonic_v1",
+            "seconds": 1.0, "exit_code": 0}).encode()
+        with patch.object(Path, "read_bytes", side_effect=[raw, tampered]):
+            observed = gexec.timing_digest_from_attempt(self.root)
+            self.assertIsNone(gexec.wall_seconds_from_attempt(
+                self.root, wall_limit=2400, expected_sha256=observed))
+
+    def test_timing_exit_code_must_be_integer_zero_and_regular_file(self):
+        for exit_code in (False, "0", 0.0, None):
+            with self.subTest(exit_code=exit_code):
+                (self.root / "timing.json").write_text(json.dumps({
+                    "timing_origin": "micall_in_container_monotonic_v1",
+                    "seconds": 12.5, "exit_code": exit_code}))
+                self.assertIsNone(gexec.wall_seconds_from_attempt(self.root))
+        target = self.root / "elsewhere.json"
+        target.write_text(json.dumps({
+            "timing_origin": "micall_in_container_monotonic_v1",
+            "seconds": 12.5, "exit_code": 0}))
+        (self.root / "timing.json").unlink()
+        (self.root / "timing.json").symlink_to(target)
+        self.assertIsNone(gexec.timing_digest_from_attempt(self.root))
+        self.assertIsNone(gexec.wall_seconds_from_attempt(self.root))
 
     def test_rejects_wrong_origin_or_nonzero_exit(self):
         for record in ([

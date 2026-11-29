@@ -150,6 +150,10 @@ def _provenance(item):
             ("source_commit", item.get("source_commit")),
             ("adapter_commit", item.get("adapter_commit")),
             ("image_sha256", item.get("image_sha256")),
+            ("image_digest", item.get("image_digest")),
+            ("base_image_manifest_digest", item.get("base_image_manifest_digest")),
+            ("base_attestation_sha256", item.get("base_attestation_sha256")),
+            ("frozen_upstream_commit", item.get("frozen_upstream_commit")),
             ("source_url", item.get("source_url")),
             ("source_branch", item.get("source_branch")),
         ) if value is not None
@@ -423,16 +427,19 @@ def merge_evidence(report, evidence):
             run.setdefault("images", {}).setdefault(tool, None)
         # Remap is the frozen reference-based MiCall invocation, not an
         # adapter image. Regeneration starts from the original seven images;
-        # preserve its separately attested image identity across publication.
-        from .remap_runner import IMAGE_ID, SOURCE_COMMIT, TOOL_ID
+        # Preserve the verified frozen MiCall base-image identity. The remap
+        # uses the upstream base image directly; publication must not drift to
+        # an unverified or historical invocation image.
+        from .remap_diagnostic import TOOL_ID, neutral_provenance
+        prov = neutral_provenance()
         remap = by_id.get(TOOL_ID, {})
         if TOOL_ID in tools and remap.get("image_sha256") is not None:
-            if (remap.get("image_sha256") != IMAGE_ID
-                    or remap.get("source_commit") != SOURCE_COMMIT):
+            if (remap.get("image_sha256") != prov["image_sha256"]
+                    or remap.get("source_commit") != prov["source_commit"]):
                 raise ValueError("remap image/source identity changed")
-            if run["images"].get(TOOL_ID) not in (None, IMAGE_ID):
+            if run["images"].get(TOOL_ID) not in (None, prov["image_sha256"]):
                 raise ValueError("remap image identity changed")
-            run["images"][TOOL_ID] = IMAGE_ID
+            run["images"][TOOL_ID] = prov["image_sha256"]
         run["dominance_matrix"] = public_matrix(run)
     from .remap_diagnostic import ensure_default_roster as ensure_default_remap_roster
     ensure_default_remap_roster(result)

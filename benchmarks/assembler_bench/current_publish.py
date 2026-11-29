@@ -181,6 +181,18 @@ def update(site,synth,physical,data,runner,attestation,images,physical_witness,p
         if proof.get("status")=="verified":
             proof["attestation_sha256"]=attestation_digest
     evidence=json.loads((site/"data/assembler-evidence.json").read_text())
+    # Fail closed: the historical Ivanka-image R001 remap observation must
+    # never be published as verified upstream base-image remap data.
+    from .remap_legacy_archive import legacy_case, legacy_measurement
+    for item in evidence.get("assemblers", []):
+        if item.get("id") == TOOL_ID:
+            for case in item.get("cases", []):
+                if legacy_case(case):
+                    raise ValueError("legacy remap R001 observation is not publishable")
+    for run in generated.get("runs", []):
+        for sample in run.get("samples", []):
+            if legacy_measurement(sample, run.get("cohort")):
+                raise ValueError("legacy remap R001 observation is not publishable")
     generated,_=merge_evidence(generated,evidence)
     if include_workload:
         generated["workload"]=worker_snapshot(synth,physical,images,

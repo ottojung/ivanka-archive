@@ -22,12 +22,17 @@ solely in the de-novo branch. Therefore the reference-based analogue is the
 ordinary command with **only** `--denovo` omitted. The timer entrypoint,
 `--keep_scratch`, `--bad_cycles_csv /results/bad_cycles.csv`, `--all_projects`,
 `--network=none`, `--cpus=2`, `--memory=4000000000` and the 2400 s wall cap are
-unchanged. `MICALL_DENOVO_ASSEMBLER=ivanka` in the image environment is not a
-mode selector; the CLI flag is.
+unchanged. The unmodified upstream base carries no assembler-specific overlay or
+de-novo environment; the ordinary CLI flag is the only mode selector.
 
-Image reuse is honest and unbuilt: image ID
-`da795bbdbfbdd3c735c59d0ee008dae1781c68268b24298235e6b2cfe50a23ad`, digest
-`sha256:52e6bed1b52e2cb4c21cdde850b86e82caa96f05b82271978e9cae34305d5eff`.
+Image reuse is honest and unbuilt: the exact upstream GHCR base
+`ghcr.io/cfe-lab/micall:7.18.0-680-g8458f9e5` amd64 manifest digest
+`sha256:d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda`
+and config image ID
+`e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d`, with
+SLSA provenance `vcs:source=https://github.com/cfe-lab/MiCall`,
+`vcs:revision=8458f9e5...` and `configSource.path=Dockerfile` only. The prior
+Ivanka-overlaid image is historical and must not be reused for remap.
 No synthetic truth, HXB2 panel, hidden directory or historical result is
 mounted into the reconstruction workflow.
 
