@@ -18,7 +18,7 @@ pub(super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -> Statisti
             if read.len() < K {
                 continue;
             }
-            for pos in (0..=read.len() - K).step_by(2) {
+            for pos in 0..=read.len() - K {
                 if let Some(locations) = hits.get(&read[pos..pos + K]) {
                     for &(candidate, locus) in locations {
                         matched.entry(candidate).or_default().insert(locus);
