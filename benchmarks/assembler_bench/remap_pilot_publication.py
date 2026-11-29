@@ -19,6 +19,9 @@ import hashlib
 import json
 from pathlib import Path
 
+from . import current_inputs
+from . import public_view
+from . import px_timing_semantics as timing
 from . import remap_cohort_publication as cohort
 from . import remap_diagnostic as display
 from . import remap_legacy_archive as legacy
@@ -128,7 +131,90 @@ def _check_receipt(receipt):
         raise ValueError("truth or panel was mounted during the pilot")
 
 
-def prepare(*, site_data, receipts, plans, run_id, cohort_name="real"):
+def evidence_case(receipt, original_binding, timing_path):
+    """Derive a public evidence case solely from genuine pilot records.
+
+    The binding count is the number of independent source-hash attestations
+    actually present: separately pinned read mates, the frozen reference
+    panel and the complete in-container timing proof. No count is invented.
+    """
+    _check_receipt(receipt)
+    raw = Path(timing_path).read_bytes()
+    record = json.loads(raw)
+    timing_sha = hashlib.sha256(raw).hexdigest()
+    if (record.get("timing_origin") != timing.ORIGIN
+            or record.get("exit_code") != 0
+            or record.get("seconds") != receipt.get("seconds")
+            or timing_sha != receipt["diagnostics"].get("timing_sha256")):
+        raise ValueError("timing record does not bind to the receipt")
+    reads = receipt["inputs"]["read_sha256"]
+    if (original_binding.get("original_manifest_sha256")
+            != receipt["inputs"]["canonical_manifest_sha256"]
+            or original_binding.get("physical_manifest_sha256")
+            != current_inputs.PHYSICAL_MANIFEST
+            or original_binding.get("read_sha256") != reads
+            or original_binding.get("source_verified") is not True):
+        raise ValueError("original input binding does not match the receipt")
+    if receipt["reference"]["panel_sha256"] != current_inputs.PANEL:
+        raise ValueError("reference panel pin drift")
+    checks = 0
+    if isinstance(reads, dict) and set(reads) == {"R1", "R2"}:
+        checks += 1
+    if receipt["reference"]["panel_sha256"] == current_inputs.PANEL:
+        checks += 1
+    if timing.attested({
+            "timing_origin": record["timing_origin"],
+            "timing_method_version": timing.METHOD_VERSION,
+            "timer_source_sha256": timing.TIMER_SOURCE_SHA256,
+            "timing_file_sha256": timing_sha}):
+        checks += 1
+    if checks < 3:
+        raise ValueError("case lacks independent source-hash binding")
+    return {
+        "canonical_alias": receipt["alias"],
+        "cohort": receipt["cohort"],
+        "canonical_manifest_sha256": original_binding[
+            "physical_manifest_sha256"],
+        "paired_input_sha256": receipt["inputs"]["paired_input_sha256"],
+        "read_sha256": reads,
+        "reference_panel_sha256": receipt["reference"]["panel_sha256"],
+        "binding_receipts": checks,
+        "score": receipt["score"],
+        "score_origin": public_view.PHYSICAL_SCORE,
+        "outcome": "success",
+        "launcher_seconds": None,
+        "runtime_seconds": receipt["seconds"],
+        "timing_origin": record["timing_origin"],
+        "timing_method_version": timing.METHOD_VERSION,
+        "timer_source_sha256": timing.TIMER_SOURCE_SHA256,
+        "timing_file_sha256": timing_sha,
+        "receipt_sha256": receipt["receipt_sha256"],
+        "image_sha256": receipt["image"]["id"],
+        "frozen_master_commit": receipt["source"]["commit"],
+        "invocation_sha256": runner.INVOCATION_SHA256,
+        "conseq_csv_sha256": receipt["outputs"]["conseq_csv_sha256"],
+        "peak_ram_observed_mib": receipt["diagnostics"][
+            "peak_ram_observed_mib"],
+    }
+
+
+def _with_evidence_case(evidence, case):
+    """Add or idempotently refresh one genuine remap case in evidence."""
+    result = copy.deepcopy(evidence)
+    entry = next((item for item in result.get("assemblers", [])
+                  if item.get("id") == display.TOOL_ID), None)
+    if entry is None:
+        raise ValueError("remap assembler is absent from the evidence roster")
+    cases = [item for item in entry.get("cases", [])
+             if item.get("canonical_alias") != case["canonical_alias"]]
+    cases.append(copy.deepcopy(case))
+    entry["cases"] = sorted(cases, key=lambda item: item["canonical_alias"])
+    entry["status"] = "measured"
+    return result
+
+
+def prepare(*, site_data, receipts, plans, run_id, cohort_name="real",
+            evidence_case_data=None):
     """Return a ready-to-apply measured publication artifact.
 
     ``site_data`` is read only. ``receipts`` and ``plans`` are the genuine
@@ -153,7 +239,7 @@ def prepare(*, site_data, receipts, plans, run_id, cohort_name="real"):
            for sample in run.get("samples", [])):
         raise ValueError("legacy remap observation survived archival")
     non_remap_before = digest(non_remap_view(report))
-    evidence_before = digest(evidence)
+    evidence_before = copy.deepcopy(evidence)
     psi_before = copy.deepcopy(report.get("psi", {}))
 
     artifact = cohort.build_cohort_publication(
@@ -163,8 +249,21 @@ def prepare(*, site_data, receipts, plans, run_id, cohort_name="real"):
     merged = artifact["report"]
     if digest(non_remap_view(merged)) != non_remap_before:
         raise ValueError("measured publication changed a non-remap byte")
-    if digest(evidence) != evidence_before:
-        raise ValueError("measured publication changed assembler evidence")
+    published_evidence = evidence
+    if evidence_case_data is not None:
+        published_evidence = _with_evidence_case(evidence,
+                                                 evidence_case_data)
+        # Prove the evidence delta is exactly the one remap case and its
+        # roster status; every other assembler and cohort is byte-identical.
+        reverted = copy.deepcopy(published_evidence)
+        remap_entry = next(item for item in reverted["assemblers"]
+                           if item["id"] == display.TOOL_ID)
+        remap_entry["cases"] = [case for case in remap_entry["cases"]
+                                if case.get("canonical_alias")
+                                != evidence_case_data["canonical_alias"]]
+        remap_entry["status"] = "pending"
+        if reverted != evidence_before:
+            raise ValueError("evidence delta is not the single remap case")
     if merged.get("psi", {}) != psi_before:
         raise ValueError("measured publication changed PSI")
     if not (artifact["invariance_proven"] and artifact["psi_unchanged"]):
@@ -177,9 +276,9 @@ def prepare(*, site_data, receipts, plans, run_id, cohort_name="real"):
         "executed_here": False,
         "published_here": False,
         "non_remap_digest": non_remap_before,
-        "evidence_digest": evidence_before,
+        "evidence_digest": digest(evidence_before),
         "report": merged,
-        "evidence": evidence,
+        "evidence": published_evidence,
         "archived_legacy": archived,
         "proof": {key: artifact[key] for key in (
             "qualification_view_digest", "psi_unchanged",
@@ -195,19 +294,28 @@ def main(argv=None):
     parser.add_argument("--plan", action="append", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--cohort", default="real")
+    parser.add_argument("--original-binding", help="guarded-execution.json")
+    parser.add_argument("--timing", help="in-container timing.json")
     parser.add_argument("--output", required=True,
                         help="artifact path; must be outside site data")
     args = parser.parse_args(argv)
+    if bool(args.original_binding) != bool(args.timing):
+        raise ValueError("original binding and timing must be supplied together")
     site = Path(args.site_data).resolve()
     output = Path(args.output).resolve()
     if output.parent == site or site in output.parents:
         raise ValueError("artifact output must not be inside site data")
     published_before = {name: (site / name).read_bytes()
                         for name in PUBLISHED_NAMES}
+    receipts = [_load(path) for path in args.receipt]
+    case = None
+    if args.original_binding:
+        case = evidence_case(receipts[0], _load(args.original_binding),
+                             args.timing)
     artifact = prepare(
-        site_data=site, receipts=[_load(path) for path in args.receipt],
+        site_data=site, receipts=receipts,
         plans=[_load(path) for path in args.plan], run_id=args.run_id,
-        cohort_name=args.cohort)
+        cohort_name=args.cohort, evidence_case_data=case)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(artifact, sort_keys=True, indent=2) + "\n")
     for name, original in published_before.items():

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from assembler_bench import current_inputs
 from assembler_bench import public_view
 from assembler_bench import remap_cohort_publication as cohort_pub
 from assembler_bench import remap_pilot_publication as pub
@@ -41,8 +42,12 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
                 "plans": synthetic["plans"]}})["report"]
         (self.site / "runs.json").write_text(
             json.dumps(report, sort_keys=True) + "\n")
+        roster = ["iva", "ivanka", runner.TOOL_ID]
         evidence = {"schema": public_view.EVIDENCE_SCHEMA, "assemblers": [
-            {"id": runner.TOOL_ID, "cases": []}]}
+            {"id": runner.TOOL_ID, "name": "MiCall remap", "status": "pending",
+             "cases": []}],
+            "cohorts": {cohort: {"assemblers": list(roster)}
+                        for cohort in ("real", "synthetic", "combined")}}
         (self.site / "assembler-evidence.json").write_text(
             json.dumps(evidence, sort_keys=True) + "\n")
         self.before = {name: (self.site / name).read_bytes() for name in
@@ -103,6 +108,61 @@ class MeasuredPilotPublicationTests(unittest.TestCase):
             self.assertNotIn(runner.TOOL_ID, run["tools"])
             for sample in run["samples"]:
                 self.assertNotIn(runner.TOOL_ID, sample["score"])
+
+    def test_evidence_case_is_derived_and_survives_regeneration(self):
+        timing_file = Path(self.tmp.name) / "timing.json"
+        timing_file.write_text(json.dumps({
+            "exit_code": 0, "seconds": self.receipt["seconds"],
+            "timing_origin": "micall_in_container_monotonic_v1"}))
+        receipt = json.loads(json.dumps(self.receipt))
+        receipt["diagnostics"]["timing_sha256"] = hashlib.sha256(
+            timing_file.read_bytes()).hexdigest()
+        receipt["receipt_sha256"] = runner.digest({
+            key: value for key, value in receipt.items()
+            if key != "receipt_sha256"})
+        binding = {
+            "original_manifest_sha256":
+                self.plan["inputs"]["canonical_manifest_sha256"],
+            "physical_manifest_sha256": current_inputs.PHYSICAL_MANIFEST,
+            "read_sha256": self.plan["inputs"]["read_sha256"],
+            "source_verified": True,
+        }
+        case = pub.evidence_case(receipt, binding, timing_file)
+        self.assertEqual(case["binding_receipts"], 3)
+        self.assertEqual(case["score"], self.receipt["score"])
+        self.assertEqual(case["runtime_seconds"], self.receipt["seconds"])
+        self.assertEqual(case["timing_file_sha256"], hashlib.sha256(
+            timing_file.read_bytes()).hexdigest())
+
+        evidence = json.loads((self.site / "assembler-evidence.json")
+                              .read_bytes())
+        published_evidence = pub._with_evidence_case(evidence, case)
+        report = pub._load(self.site / "runs.json")
+        # A fresh publisher generation from evidence must reproduce the row.
+        generated, joined = public_view.merge_evidence(
+            report, published_evidence)
+        real = next(run for run in generated["runs"]
+                    if run["cohort"] == "real")
+        sample = next(s for s in real["samples"] if s["alias"] == "R001")
+        self.assertEqual(sample["score"][runner.TOOL_ID], case["score"])
+        self.assertEqual(sample["seconds"][runner.TOOL_ID],
+                         case["runtime_seconds"])
+        self.assertIn(("fixture-real", runner.TOOL_ID, "R001"), joined)
+        again, joined_again = public_view.merge_evidence(
+            generated, published_evidence)
+        self.assertEqual(again, generated)
+        self.assertEqual(joined_again, [])
+
+    def test_tampered_timing_fails_closed(self):
+        timing_file = Path(self.tmp.name) / "bad-timing.json"
+        timing_file.write_text(json.dumps({
+            "exit_code": 1, "seconds": self.receipt["seconds"],
+            "timing_origin": "micall_in_container_monotonic_v1"}))
+        binding = {"original_manifest_sha256": "0" * 64,
+                   "physical_manifest_sha256": "0" * 64,
+                   "read_sha256": {}, "source_verified": True}
+        with self.assertRaisesRegex(ValueError, "timing record"):
+            pub.evidence_case(self.receipt, binding, timing_file)
 
     def test_cli_refuses_output_inside_site_data(self):
         with self.assertRaisesRegex(ValueError, "inside site data"):
