@@ -20,6 +20,9 @@ Q=/workspace/ivanka-caps-qualification-20261119
 # Read-only PX receipt root: ingestion never launches or interrupts workers.
 PX_ROOT=/workspace/ivanka-exploratory-ten-20261121
 PX_REGISTRY="$PX_ROOT/private-frozen-ten-pilot-registry-20gib-20261124.json"
+# Coordinator-owned canonical remap publication registry. The publisher only
+# reads it; it is never installed, rewritten or defaulted by this script.
+REMAP_PUBLICATION_REGISTRY=${REMAP_PUBLICATION_REGISTRY:-}
 REAL_DATA=/workspace/denovo-example-io-1
 
 mkdir -p "$R/comparator-services"
@@ -99,6 +102,17 @@ while :; do
       --exact-real "$R/exact-sidecar-v6-20261120" \
       --exact-synthetic "$R/exact-sidecar-v6-20261120" \
       --with-activity --cohort-order real,synthetic --migrate
+
+    # Fold immutable canonical remap receipts into the public report AFTER
+    # current_publish, so the ordinary publisher cannot overwrite them. The
+    # receipt root is read-only; a coordinator must supply the exact registry.
+    if [ -n "$REMAP_PUBLICATION_REGISTRY" ] &&
+       [ -d "$PX_ROOT/remap/receipts" ]; then
+      PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
+        benchmarks.assembler_bench.remap_cohort_publication \
+        --site "$WEB/site/bench" --root "$PX_ROOT" \
+        --registry "$REMAP_PUBLICATION_REGISTRY"
+    fi
 
     # Source-attested resource evidence, scrubbed at the publication boundary.
     if [ "$(git -C "$Q" rev-parse HEAD)" = \

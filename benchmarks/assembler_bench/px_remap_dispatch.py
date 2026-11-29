@@ -77,6 +77,11 @@ class RemapDispatch:
                 or not isinstance(record.get("panel_sha256"), str)
                 or record.get("acceptance_effect") != "none"):
             raise ValueError("remap grant is not an explicit bounded approval")
+        # A coordinator grant may only name the frozen physical scoring
+        # panel. The 662-arm scheduling manifest is not an evaluator asset and
+        # must never be accepted as a panel, even if its bytes hash correctly.
+        if record["panel_sha256"] != remap_runner.PANEL_SHA256:
+            raise ValueError("remap grant does not pin the frozen scoring panel")
         expires = record.get("expires_at_utc")
         now = self.clock()
         if (type(expires) not in (int, float) or isinstance(expires, bool)
