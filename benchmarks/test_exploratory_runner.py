@@ -3,6 +3,7 @@ import copy
 import fcntl
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -40,12 +41,8 @@ class TestRunner(unittest.TestCase):
             self.baseline.read_bytes()).hexdigest()
         self.config = patch("assembler_bench.exploratory_runtime.setup.checked",
                             return_value=self.policy)
-        self.available = patch("assembler_bench.exploratory_space.available",
-                               return_value=100 * 1024**3)
         self.config.start()
-        self.available.start()
         self.addCleanup(self.config.stop)
-        self.addCleanup(self.available.stop)
 
     def run_job(self, mode="build", argv=None):
         heartbeat.ping(self.root)
@@ -131,13 +128,11 @@ class TestRunner(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 self.run_job()
 
-    def test_insufficient_free_space_blocks_before_spawn(self):
-        with (
-            patch("assembler_bench.exploratory_space.available", return_value=0),
-            self.assertRaisesRegex(ValueError, "workspace reserve"),
-        ):
-            self.run_job()
-        self.assertFalse(list(self.root.glob("run-*.json")))
+    def test_statvfs_raising_does_not_block_real_job(self):
+        with patch.object(os, "statvfs", side_effect=OSError("statvfs unavailable")):
+            result = self.run_job()
+        self.assertEqual(result["status"], "finished")
+        self.assertEqual(len(list(self.root.glob("run-*.json"))), 1)
 
     def test_tampered_baseline_rejected(self):
         self.baseline.write_text(self.baseline.read_text() + " ")

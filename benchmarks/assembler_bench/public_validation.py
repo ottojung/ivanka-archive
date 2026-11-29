@@ -10,6 +10,7 @@ import math
 import re
 
 from .adapter_branch_refs import adapter_provenance
+from .image_identity import validate_container_image_identity
 from . import px_timing_semantics as timing
 from .public_psi import public_matrix
 from .public_view import EVIDENCE_SCHEMA, assert_clean_object
@@ -64,6 +65,15 @@ def check_evidence(evidence):
         image = provenance.get("image_sha256")
         if image is not None and not SHA64.fullmatch(image):
             raise ValueError("unverified image digest in public evidence")
+        container = validate_container_image_identity(
+            provenance.get("container_image"))
+        if container is not None and image is not None:
+            # The original registry/receipt identity is retained: it may name
+            # either the local image ID or the immutable manifest digest.
+            if image not in (container["image_id"],
+                             container["manifest_digest"]):
+                raise ValueError(
+                    "container image identity is not bound to source evidence")
         for case in item.get("cases", []):
             mates = case.get("read_sha256") or case.get("input_sha256") or {}
             bound = (SHA64.fullmatch(case.get("paired_input_sha256", "")) or

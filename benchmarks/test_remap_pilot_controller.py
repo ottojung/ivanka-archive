@@ -16,6 +16,7 @@ from assembler_bench import remap_guarded_exec as gexec
 from assembler_bench import px_ram_semantics
 from unittest.mock import patch
 from fail_closed_guard import heartbeat as heartbeat_module
+from fail_closed_guard import natural_exit
 
 STAMP = "20261127T120000000000Z"
 TOKEN = "deadbeef"
@@ -71,10 +72,12 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(p["no_truth_mounted"])
         self.assertTrue(p["capacity"]["capacity_admitted"])
 
-    def test_rejects_low_reserve(self):
-        p = self.ok(free_bytes=32 * 1024**3 - 1)
-        self.assertFalse(p["admitted"])
-        self.assertIn("reserve", p["reasons"])
+    def test_free_space_is_not_a_preflight_gate_intent018(self):
+        p = self.ok(free_bytes=0)
+        self.assertTrue(p["admitted"])
+        self.assertEqual(p["reasons"], [])
+        self.assertEqual(p["capacity"]["gate"], "removed_intent_018")
+        self.assertTrue(p["capacity"]["capacity_admitted"])
 
     def test_rejects_missing_exclusive_slot(self):
         p = self.ok(exclusive_slot=False)
@@ -563,12 +566,12 @@ class RealGuardedExecutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gexec.load_original_input_manifest(path=self.root / "missing.json")
 
-    def test_real_runner_refuses_below_reserve_before_spawn(self):
+    def test_real_runner_has_no_early_reserve_gate_intent018(self):
         def forbidden(*args, **kwargs):
             self.fail("process/spawn invoked below reserve")
 
         def low_usage(path):
-            return SimpleNamespace(free=32 * 1024**3 - 1)
+            raise AssertionError("available-space query forbidden")
 
         with patch.object(gexec.lease, "require_clear") as require_clear:
             state = gexec.run_guarded_case(
@@ -578,15 +581,19 @@ class RealGuardedExecutionTests(unittest.TestCase):
                 spawn=forbidden, guard_root=self.root / "below-root",
                 disk_path=self.root, disk_usage=low_usage)
         self.assertEqual(state["status"], "failed")
-        self.assertEqual(state["failure_reason"], "reserve_shortfall")
+        # Intent018: no early available-space admission gate. With STOP absent
+        # the shared guard fails closed at the owner-bound STOP, not on reserve.
+        self.assertEqual(state["failure_reason"], "stop_absent")
+        self.assertNotIn("reserve", str(state.get("capacity")))
         require_clear.assert_not_called()
 
-    def test_real_guard_integration_disk_refresh_teardown_unmount(self):
+    def test_real_guard_integration_no_space_query_teardown_unmount(self):
         """Drive the REAL p1_harness/watch_bound/lease/heartbeat guard.
 
         Only low-level seams (CID inspect, /proc snapshot, podman CLI result,
-        disk usage) are injected. Lock, STOP, lease, watchdog gate, reserve
-        check, CID binding, durable heartbeat, watcher and teardown are real.
+        disk usage) are injected. Lock, STOP, lease, watchdog gate, CID binding,
+        durable heartbeat, watcher and teardown are real; available space is
+        never queried under Intent018.
         """
         root = self.root / "groot"
         root.mkdir(parents=True)
@@ -604,10 +611,10 @@ class RealGuardedExecutionTests(unittest.TestCase):
             return {"ready": True, "identity_bound": True,
                     "pid_ns": 4242, "starttime": 111}
 
-        record = {"starttime": 111, "pid_ns": 4242, "rss": 3_000_000_000,
-                  "cmdline_sha": "c" * 64}
-        controller = {"starttime": 999, "pid_ns": 777, "rss": 1024,
-                      "cmdline_sha": "d" * 64}
+        record = {"pid": 4242, "starttime": 111, "pid_ns": 4242,
+                  "rss": 3_000_000_000, "cmdline_sha": "c" * 64}
+        controller = {"pid": 777, "starttime": 999, "pid_ns": 777,
+                      "rss": 1024, "cmdline_sha": "d" * 64}
 
         class FakeProc:
             def __init__(self): self.polls = 0
@@ -629,13 +636,28 @@ class RealGuardedExecutionTests(unittest.TestCase):
         proof = {"cid": cid, "container_removed": True,
                  "fresh_absence_check": True, "kernel_enforcement": False}
 
+        # PR604's guarded exec binds the in-container wall record; provide the
+        # exact retained timing bytes the real launcher would have written.
+        attempt_dir = root / "attempt"
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+        (attempt_dir / "timing.json").write_text(json.dumps({
+            "exit_code": 0,
+            "timing_origin": gexec.TIMING_ORIGIN,
+            "seconds": 1.0,
+        }))
+
         with (patch.object(gexec.binding, "inspect_pid", return_value=4242),
               patch.object(gexec.proc, "snapshot",
                            side_effect=lambda: {4242: record,
                                                 os.getpid(): controller}),
               patch.object(gexec.teardown, "stop_cid", return_value=proof) as stopper,
               patch.object(gexec.natural_exit, "wait_and_attest",
-                           return_value={"cid": cid, "launcher_result": 0}),
+                           return_value={"cid": cid, "returncode": 0,
+                                         "method": "exact_cid_inspect",
+                                         "absence_proof": {
+                                             "observed_absent": True,
+                                             "inspected_absent_twice": True},
+                                         "kernel_enforcement": False}),
               patch.object(gexec.pilot, "ROOT", root),
               patch.object(gexec.pilot, "STORE", str(root / "store")),
               patch.object(gexec.pilot, "command",
@@ -650,7 +672,8 @@ class RealGuardedExecutionTests(unittest.TestCase):
 
         self.assertEqual(state["status"], "finished", str(state))
         self.assertTrue(state["unmount_verified"])
-        self.assertGreater(disk_calls["n"], 0, "no real disk reserve check")
+        self.assertEqual(disk_calls["n"], 0,
+                         "Intent018 forbids available-space queries")
         self.assertGreaterEqual(state["resource"]["samples"], 1)
         self.assertEqual(state["resource"]["peak_rss_bytes"], 3_000_000_000)
         self.assertEqual(state["resource"][px_ram_semantics.SCOPE_KEY],
@@ -663,6 +686,42 @@ class RealGuardedExecutionTests(unittest.TestCase):
                       if '"schema": "' + heartbeat_schema + '"' in p.read_text()]
         self.assertTrue(heartbeats, "no durable controller heartbeat")
         self.assertEqual(state["harness_outcome"], "completed")
+
+    def test_mock_launcher_result_proof_cannot_fabricate_success(self):
+        """A caller-supplied launcher_result is NOT a genuine natural_exit
+        field; success must come only from a real terminal returncode.
+
+        The genuine natural_exit.attest proof carries an integer returncode,
+        method=exact_cid_inspect and a two-step CID absence proof. A mock that
+        only asserts launcher_result=0 must never turn a launcher with no real
+        terminal result into a measured/finished case.
+        """
+        out, attempt = self.root / "fabricated-o", self.root / "fabricated-a"
+        run = self.realistic_run(self.plan, out, attempt)
+        run["status"] = "failed"
+        run["returncode"] = None
+        run["failure_reason"] = "exit_None"
+        run["natural_exit"] = {"cid": "a" * 64, "launcher_result": 0}
+        scorer_calls = []
+
+        def forbidden_scorer(*args, **kwargs):
+            scorer_calls.append(1)
+            return {"score": 1.0}
+
+        with patch.object(gexec, "run_guarded_case", return_value=run):
+            receipt = ctl.execute_case(
+                ctl.PilotCase(case=self.case), plan=self.plan,
+                preflight_result=self.pre, output_dir=out,
+                attempt_dir=attempt, original_manifest=self.manifest,
+                scorer=forbidden_scorer)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["failure_reason"], "missing_exit_status")
+        self.assertEqual(scorer_calls, [])
+        # The proof carried by a genuine attestation has a typed returncode,
+        # not the mock-only launcher_result field.
+        self.assertNotIn("launcher_result",
+                         natural_exit.attest("a" * 64, {}, 0,
+                                             inspect=lambda _cid: None))
 
     def test_unmount_failure_forbids_scoring(self):
         root = self.root / "unmount-guard"
@@ -681,10 +740,10 @@ class RealGuardedExecutionTests(unittest.TestCase):
             Path(cidfile).write_text(cid + "\n")
             return FakeProc()
 
-        record = {"starttime": 111, "pid_ns": 4242, "rss": 3_000_000_000,
-                  "cmdline_sha": "c" * 64}
-        controller = {"starttime": 999, "pid_ns": 777, "rss": 1024,
-                      "cmdline_sha": "d" * 64}
+        record = {"pid": 4242, "starttime": 111, "pid_ns": 4242,
+                  "rss": 3_000_000_000, "cmdline_sha": "c" * 64}
+        controller = {"pid": 777, "starttime": 999, "pid_ns": 777,
+                      "rss": 1024, "cmdline_sha": "d" * 64}
 
         with (patch.object(gexec.binding, "inspect_pid", return_value=4242),
               patch.object(gexec.proc, "snapshot",
@@ -692,7 +751,12 @@ class RealGuardedExecutionTests(unittest.TestCase):
                                                 os.getpid(): controller}),
               patch.object(gexec.teardown, "stop_cid", return_value=proof),
               patch.object(gexec.natural_exit, "wait_and_attest",
-                           return_value={"cid": cid, "launcher_result": 0}),
+                           return_value={"cid": cid, "returncode": 0,
+                                         "method": "exact_cid_inspect",
+                                         "absence_proof": {
+                                             "observed_absent": True,
+                                             "inspected_absent_twice": True},
+                                         "kernel_enforcement": False}),
               patch.object(gexec.pilot, "prove_pilot_absent",
                            return_value={"fresh_absence_check": False})):
             run = gexec.run_guarded_case(
@@ -713,6 +777,101 @@ class RealGuardedExecutionTests(unittest.TestCase):
                 scorer=lambda *a: self.fail("scorer ran without unmount"))
         self.assertEqual(receipt["status"], "failed")
         self.assertIsNone(receipt["score"])
+
+
+    def test_local_remap_stop_owner_reservation_is_authoritative(self):
+        """The case owner must arm the local .remap-pilot.STOP, not global STOP."""
+        root = self.root / "owner-reservation"
+        root.mkdir(parents=True)
+        stop_path = root / "STOP"
+        gexec.stop.arm(stop_path, "foreign-owner")
+        called = []
+
+        def forbidden(*args, **kwargs):
+            called.append(True)
+            raise AssertionError("spawn must not run without owner reservation")
+
+        state = gexec.run_guarded_case(
+            self.plan, self.manifest, output_dir=root / "out",
+            attempt_dir=root / "attempt", owner="remap-owner",
+            stop_path=stop_path,
+            watchdog_ready=lambda: {"ready": True, "identity_bound": True,
+                                    "pid_ns": 4242, "starttime": 111},
+            spawn=forbidden, guard_root=root, disk_path=root,
+            disk_usage=lambda p: SimpleNamespace(free=40 * 1024**3),
+            sleep=lambda seconds: None)
+        self.assertEqual(state["status"], "failed")
+        self.assertIn("stop_owner_unauthorized", str(state.get("failure_reason")))
+        self.assertEqual(called, [])
+
+    def test_p1_global_stop_during_live_remap_finishes_naturally(self):
+        """A boundary STOP armed mid-arm must not preempt the running arm."""
+        root = self.root / "global-stop-mid"
+        root.mkdir(parents=True)
+        owner = "remap-mid-owner"
+        pilot_stop = root / "STOP"
+        gexec.stop.arm(pilot_stop, owner)
+        global_stop = root / "GLOBAL_STOP"
+        cid = "b" * 64
+        proof = {"cid": cid, "container_removed": True,
+                 "fresh_absence_check": True, "kernel_enforcement": False}
+        record = {"pid": 4242, "starttime": 111, "pid_ns": 4242,
+                  "rss": 3_000_000_000, "cmdline_sha": "c" * 64}
+        controller = {"pid": 777, "starttime": 999, "pid_ns": 777,
+                      "rss": 1024, "cmdline_sha": "d" * 64}
+
+        class FakeProc:
+            def __init__(self):
+                self.polls = 0
+
+            def poll(self):
+                self.polls += 1
+                return 0 if self.polls >= 2 else None
+
+        def fake_spawn(plan, cidfile, env, stdout, stderr, groot):
+            Path(cidfile).write_text(cid + "\n")
+            return FakeProc()
+
+        def watchdog_ready():
+            # P1 boundary is reserved while the remap arm is already running.
+            global_stop.write_text("p1-boundary\n")
+            return {"ready": True, "identity_bound": True,
+                    "pid_ns": 4242, "starttime": 111}
+
+        attempt_dir = root / "attempt"
+        attempt_dir.mkdir(parents=True)
+        (attempt_dir / "timing.json").write_text(json.dumps({
+            "exit_code": 0, "timing_origin": gexec.TIMING_ORIGIN,
+            "seconds": 1.0}))
+
+        with (patch.object(gexec.binding, "inspect_pid", return_value=4242),
+              patch.object(gexec.proc, "snapshot",
+                           side_effect=lambda: {4242: record,
+                                                os.getpid(): controller}),
+              patch.object(gexec.teardown, "stop_cid", return_value=proof),
+              patch.object(gexec.natural_exit, "wait_and_attest",
+                           return_value={"cid": cid, "returncode": 0,
+                                         "method": "exact_cid_inspect",
+                                         "absence_proof": {
+                                             "observed_absent": True,
+                                             "inspected_absent_twice": True},
+                                         "kernel_enforcement": False}),
+              patch.object(gexec.pilot, "ROOT", root),
+              patch.object(gexec.pilot, "STORE", str(root / "store")),
+              patch.object(gexec.pilot, "command",
+                           side_effect=lambda argv, env: "" if argv[1] == "ps"
+                           else str(root / "store"))):
+            state = gexec.run_guarded_case(
+                self.plan, self.manifest, output_dir=root / "out",
+                attempt_dir=attempt_dir, owner=owner, stop_path=pilot_stop,
+                watchdog_ready=watchdog_ready, spawn=fake_spawn,
+                guard_root=root, disk_path=root,
+                disk_usage=lambda p: SimpleNamespace(free=40 * 1024**3),
+                global_stop_path=global_stop, sleep=lambda seconds: None)
+
+        self.assertEqual(state["status"], "finished", str(state))
+        self.assertEqual(global_stop.read_text(), "p1-boundary\n")
+        self.assertNotIn("global_stop", str(state.get("failure_reason")))
 
 
 if __name__ == "__main__":

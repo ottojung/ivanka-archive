@@ -1,7 +1,7 @@
 """Prospective bounded userspace watcher over injected snapshots."""
 import time
 
-from . import disk, identity, startup, teardown, tree
+from . import identity, startup, teardown, tree
 from .errors import GuardExceeded
 
 
@@ -87,10 +87,13 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     caller may release its lease. Peak and proof travel with a fail-closed
     exception so a killed arm still carries its real measurement.
 
-    `disk_reserve_bytes` wires the independent reserve check into the guard
-    loop (fail closed on shortfall or unreadable disk state). `strict_proof`
-    requires an explicit fresh absence check on teardown; the P1 adapter
-    enables it, while legacy injected stop doubles keep their older shape.
+    Founder Intent 018 removed available-space admission/gating from benchmark
+    execution paths. disk_path/disk_reserve_bytes/disk_usage are accepted for
+    compatibility and ignored.
+
+    `strict_proof` requires an explicit fresh absence check on teardown; the
+    P1 adapter enables it, while legacy injected stop doubles keep their older
+    shape.
 
     `attest_exit` is the only accepted evidence of natural completion for a
     bound pilot: it must prove the exact CID absent and supply a real launcher
@@ -98,9 +101,8 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     reporting liveness is never enough. Without it a caller keeps the legacy
     exit behaviour.
     """
+    del disk_path, disk_reserve_bytes, disk_usage
     if limit <= 0 or wall_seconds <= 0 or interval <= 0:
-        raise GuardExceeded("invalid_config")
-    if disk_reserve_bytes is not None and disk_path is None:
         raise GuardExceeded("invalid_config")
     start = clock() if start is None else start
     peak = None
@@ -110,9 +112,6 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     last_identity = None
     natural_exit = None
     disk_observation = None
-    if disk_reserve_bytes is not None:
-        disk_observation = {"path": str(disk_path),
-                            "reserve_bytes": int(disk_reserve_bytes)}
     cid = binding.get("cid")
 
     def deadline_expired():
@@ -178,9 +177,6 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
                 # Absolute epoch deadline survives a harness/monotonic clock
                 # restart; a crashed controller cannot grant itself new time.
                 raise GuardExceeded("wall_limit")
-            if disk_reserve_bytes is not None:
-                disk_observation["free_bytes"] = disk.check_reserve(
-                    disk_path, disk_reserve_bytes, usage=disk_usage)
             table = snapshot()
             if binding.get("stable"):
                 observation = startup.observation(binding, table)

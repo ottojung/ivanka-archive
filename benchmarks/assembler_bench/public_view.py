@@ -17,6 +17,7 @@ from .current_validation_v2 import V6_COHORT_SHA
 from .public_psi import public_matrix
 from . import px_cohort_scheduler as sched
 from . import px_timing_semantics as timing
+from .image_identity import validate_container_image_identity
 from .public_vocabulary import find_tokens
 from .px_ram_semantics import (COMPARABLE_KEY, LAUNCHER_DIAGNOSTIC, METHOD_KEY,
                                RAW_BYTES_KEY, SCOPE_KEY, UNAVAILABLE_KEY,
@@ -138,6 +139,8 @@ def _provenance(item):
             ("source_commit", item.get("source_commit")),
             ("adapter_commit", item.get("adapter_commit")),
             ("image_sha256", item.get("image_sha256")),
+            ("container_image",
+             validate_container_image_identity(item.get("container_image"))),
             ("source_url", item.get("source_url")),
             ("source_branch", item.get("source_branch")),
         ) if value is not None

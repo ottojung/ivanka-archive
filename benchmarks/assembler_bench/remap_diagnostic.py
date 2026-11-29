@@ -23,7 +23,7 @@ import math
 import re
 
 from .public_psi import public_matrix
-from .public_view import assert_clean_object
+from .public_view import assert_clean_object, scrub
 from .px_ram_semantics import (
     COMPARABLE_KEY,
     METHOD_KEY,
@@ -36,9 +36,41 @@ REGISTRY_SCHEMA = "ivanka.assembler-bench.remap-registry.v1"
 ROWS_SCHEMA = "ivanka.remap-diagnostic.rows.v1"
 
 TOOL_ID = "micall-remap"
-LABEL = "MiCall remap (reference-based)"
+LABEL = "MiCall remap"
 METHOD_KIND = "reference-based"
 NOT_APPLICABLE = "not applicable"
+# The diagnostic uses the exact frozen MiCall upstream BASE image directly.
+# Provenance is grounded in the SLSA/buildkit attestation bundle at
+# /workspace/ivanka-operator-base-image-attestation-20261129 (exact bytes):
+# manifest d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda,
+# config/image e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d,
+# subject pkg:docker/ghcr.io/cfe-lab/micall@7.18.0-680-g8458f9e5,
+# vcs.revision 8458f9e5d34c39a6694b1fb6a40e055d7ce89553, source cfe-lab/MiCall,
+# github_ref refs/heads/master (branch) as attested by cf986fb2296e04...
+FROZEN_SOURCE_COMMIT = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+BASE_IMAGE_MANIFEST_DIGEST = (
+    "sha256:d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda")
+BASE_IMAGE_ID = "e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d"
+BASE_IMAGE_DIGEST = BASE_IMAGE_MANIFEST_DIGEST
+BASE_SOURCE_COMMIT = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+BASE_SOURCE_BRANCH = "master"
+BASE_SOURCE_URL = "https://github.com/cfe-lab/MiCall/tree/8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
+BASE_ATTESTATION_SHA256 = (
+    "cf986fb2296e040a39d5d80e4663b04d23d37c57ca5cefaa3b284b8f0f4a2b82")
+
+
+def neutral_provenance():
+    """Verified base-assembler build fields for the neutral remap roster."""
+    return {
+        "image_sha256": BASE_IMAGE_ID,
+        "image_digest": BASE_IMAGE_DIGEST,
+        "base_image_manifest_digest": BASE_IMAGE_MANIFEST_DIGEST,
+        "base_attestation_sha256": BASE_ATTESTATION_SHA256,
+        "source_commit": BASE_SOURCE_COMMIT,
+        "source_branch": BASE_SOURCE_BRANCH,
+        "source_url": BASE_SOURCE_URL,
+        "frozen_upstream_commit": FROZEN_SOURCE_COMMIT,
+    }
 
 # Mirrors the frozen original comparator roster used by the private physical
 # decision. It is duplicated deliberately: importing a private gate here
@@ -86,7 +118,8 @@ def validate_registry(registry):
     """Fail closed on any registry that implies de novo assembly or a new gate."""
     if not isinstance(registry, dict) or registry.get("schema") != REGISTRY_SCHEMA:
         raise ValueError("unsupported remap registry schema")
-    if registry.get("tool_id") != TOOL_ID or registry.get("label") != LABEL:
+    if (registry.get("tool_id") != TOOL_ID
+            or registry.get("label") not in (LABEL, "MiCall remap (reference-based)")):
         raise ValueError("remap tool identity drift")
     if registry.get("method_kind") != METHOD_KIND or registry.get("de_novo") is not False:
         raise ValueError("remap must be explicitly reference-based")
@@ -115,9 +148,7 @@ def validate_registry(registry):
             or guard.get("max_rss_bytes") != 4_000_000_000
             or guard.get("cpu_allocation") != 2
             or guard.get("exclusive_execution_slot") is not True
-            or guard.get("kernel_enforcement") is not False
-            or not isinstance(guard.get("minimum_free_bytes"), int)
-            or guard["minimum_free_bytes"] < 32 * 1024 ** 3):
+            or guard.get("kernel_enforcement") is not False):
         raise ValueError("remap does not declare the shared resource guard")
     if registry.get("acceptance_effect") != "none":
         raise ValueError("remap registry claims a project acceptance effect")
@@ -229,6 +260,88 @@ def validate_rows(rows):
     return rows
 
 
+def default_roster_entry():
+    """Neutral roster placeholder: visible, pending, no fabricated measurement."""
+    return {
+        "id": TOOL_ID,
+        "name": LABEL,
+        "status": "pending",
+        "provenance": neutral_provenance(),
+        "cases": [],
+    }
+
+
+def ensure_default_roster(report):
+    """Keep micall-remap visible in ordinary public runs, even before rows.
+
+    The tool is a diagnostic peer comparator, not an acceptance input. This
+    makes it present in selectors/matrix/total views with explicit null/pending
+    state while leaving all measurements absent until authentic receipts arrive.
+    Idempotent and safe on copies of the public report.
+    """
+    if not isinstance(report, dict):
+        return report
+    for run in report.get("runs", []):
+        if not isinstance(run, dict):
+            continue
+        if run.get("cohort") not in COHORTS | {"combined"}:
+            continue
+        tools = run.setdefault("tools", [])
+        if TOOL_ID not in tools:
+            tools.append(TOOL_ID)
+        roster = run.setdefault("roster", [])
+        entry = None
+        for item in roster:
+            if isinstance(item, dict) and item.get("id") == TOOL_ID:
+                entry = item
+                break
+        if entry is None:
+            entry = default_roster_entry()
+            roster.append(entry)
+        entry.setdefault("name", LABEL)
+        if entry.get("name") in (TOOL_ID, "MiCall remap (reference-based)"):
+            entry["name"] = LABEL
+        has_measurement = any(
+            isinstance((s.get("score") or {}).get(TOOL_ID), (int, float))
+            or TOOL_ID in (s.get("failures") or [])
+            for s in run.get("samples", [])
+            if isinstance(s, dict))
+        if not has_measurement:
+            entry["status"] = "pending"
+        else:
+            entry.setdefault("status", "pending")
+        provenance = entry.setdefault("provenance", {})
+        # Publish only independently attested base-image build fields. A
+        # commit is never masquerading as a branch, and an unknown branch or
+        # source pin stays blank instead of reusing the frozen-upstream hash.
+        for key, value in neutral_provenance().items():
+            if provenance.get(key) in (None, "", FROZEN_SOURCE_COMMIT):
+                provenance[key] = value
+        entry.setdefault("cases", [])
+        run.setdefault("tool_labels", {})[TOOL_ID] = LABEL
+        run.setdefault("images", {})[TOOL_ID] = neutral_provenance()["image_sha256"]
+        for sample in run.get("samples", []):
+            if not isinstance(sample, dict):
+                continue
+            sample.setdefault("score", {}).setdefault(TOOL_ID, None)
+            sample.setdefault("seconds", {}).setdefault(TOOL_ID, None)
+            diag = sample.setdefault("diagnostics", {})
+            if isinstance(diag, dict):
+                diag.setdefault(TOOL_ID, {})
+            evidence = sample.setdefault("measurement_evidence", {})
+            if isinstance(evidence, dict):
+                evidence.setdefault(TOOL_ID, {})
+        expected = run.get("expected_sample_count", run.get("sample_count", 0))
+        progress = run.setdefault("tool_progress", {})
+        if TOOL_ID not in progress:
+            progress[TOOL_ID] = {
+                "expected": expected, "finished": 0, "failed": 0,
+            }
+        if "dominance_matrix" in run:
+            run["dominance_matrix"] = public_matrix(run)
+    return report
+
+
 def _strip_run(run):
     """Remove one diagnostic arm from a public run without re-scoring it."""
     if not isinstance(run, dict):
@@ -241,6 +354,12 @@ def _strip_run(run):
         if isinstance(run.get(key), dict):
             run[key].pop(TOOL_ID, None)
     run.pop("diagnostic_methods", None)
+    deliveries = [m for m in run.get("measurement_deliveries", [])
+                  if m.get("id") != TOOL_ID]
+    if deliveries:
+        run["measurement_deliveries"] = deliveries
+    else:
+        run.pop("measurement_deliveries", None)
     if "dominance_matrix" in run:
         # Recompute rather than patch: a private consumer sees exactly the
         # matrix it would have seen before any diagnostic arm was merged.
@@ -259,16 +378,12 @@ def validate_display_contract(report):
     """Check that published diagnostic metadata is honest and N/A is null."""
     checked = 0
     for run in report.get("runs", []):
-        for method in run.get("diagnostic_methods", []):
+        for method in run.get("measurement_deliveries", []):
             tool = method.get("id")
             if tool != TOOL_ID or tool not in run.get("tools", []):
                 raise ValueError("undeclared diagnostic method in a run")
             if run.get("tool_labels", {}).get(tool) != LABEL:
                 raise ValueError("diagnostic method label drift")
-            mode = run.get("tool_modes", {}).get(tool, {})
-            if (mode.get("kind") != METHOD_KIND
-                    or mode.get("de_novo") is not False):
-                raise ValueError("diagnostic method type is not explicit")
             for sample in run.get("samples", []):
                 arm = sample.get("diagnostics", {}).get(tool, {})
                 for key in arm.get("unavailable_reasons", {}):
@@ -418,27 +533,6 @@ def _assert_case_binding(case, rows, registry, attested):
     return ref
 
 
-def _tool_note(rows):
-    cohort = rows.get("cohort")
-    if cohort == "synthetic":
-        scoring = ("synthetic hidden-truth post-hoc scoring; truth is never "
-                   "mounted into reconstruction")
-    else:
-        scoring = ("physical scoring against the ordinary frozen reference "
-                   "panel")
-    return (f"Reference-based method; {scoring}; shared attested frozen image, "
-            f"distinct run identity {rows['run_id']}")
-
-
-def _merge_tool_note(existing, rows):
-    note = _tool_note(rows)
-    if not existing:
-        return note
-    if note in existing:
-        return existing
-    return existing + " " + note
-
-
 def _rows_digest(rows):
     """Canonical digest of a validated delivery, stable across file readback.
 
@@ -469,7 +563,7 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
             or rows["frozen_master_commit"] != registry["frozen_master_commit"]):
         raise ValueError("remap rows disagree with the registered frozen base")
     attested = _normalize_attested_inputs(attested_inputs, rows["cohort"])
-    result = copy.deepcopy(report)
+    result = scrub(copy.deepcopy(report))
     if result.get("schema") != "ivanka.assembler-bench.public.v1":
         raise ValueError("unsupported public report schema")
     # A run identity belongs to one cohort across the whole report, not just
@@ -477,7 +571,7 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
     # combined run could publish a second cohort under the first one's label.
     cohort_by_run = {}
     for published_run in result.get("runs", []):
-        for method in published_run.get("diagnostic_methods", []):
+        for method in published_run.get("measurement_deliveries", []):
             if method.get("id") != TOOL_ID:
                 continue
             published_run_id = method.get("run_id")
@@ -504,7 +598,7 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
                       for case in cases_by_cohort.get(cohort, [])]
         if not applicable:
             continue
-        methods = run.setdefault("diagnostic_methods", [])
+        methods = run.setdefault("measurement_deliveries", [])
         same_run = [m for m in methods
                     if m.get("id") == TOOL_ID
                     and m.get("run_id") == rows["run_id"]]
@@ -531,22 +625,11 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
         if not any(item.get("id") == TOOL_ID for item in roster):
             roster.append(_roster_entry(rows, registry))
         run.setdefault("tool_labels", {})[TOOL_ID] = LABEL
-        mode_description = (
-            "Ordinary frozen MiCall without --denovo; final MAX sequences "
-            "scored by the cohort's ordinary post-hoc scorer. Physical "
-            "reference-panel alignment may reflect the shared reference "
-            "family and is diagnostic, not reference-blind assembly evidence."
-        )
-        run.setdefault("tool_modes", {})[TOOL_ID] = {
-            "kind": METHOD_KIND, "de_novo": False,
-            "description": mode_description}
-        notes = run.setdefault("tool_notes", {})
-        notes[TOOL_ID] = _merge_tool_note(notes.get(TOOL_ID), rows)
         run.setdefault("images", {})[TOOL_ID] = registry["image"]["sha256"]
         if not any(m.get("id") == TOOL_ID and m.get("run_id") == rows["run_id"]
                    for m in methods):
             methods.append({
-                "id": TOOL_ID, "label": LABEL, "method": METHOD_KIND,
+                "id": TOOL_ID, "label": LABEL,
                 "run_id": rows["run_id"],
                 "cohort": rows["cohort"],
                 "rows_digest": digest,
@@ -583,14 +666,19 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
                     else "not measured in this attempt")
             evidence = sample.setdefault("measurement_evidence", {}).setdefault(
                 TOOL_ID, {})
+            # A retry supersedes a failed observation but must retain its
+            # receipt in history; monotone uses it to prove continuity.
+            prior_receipt = evidence.get("receipt_sha256")
+            if (prior_receipt and prior_receipt != case["receipt_sha256"]):
+                evidence.setdefault("prior_failure_receipt_sha256", prior_receipt)
             evidence.update({
                 "receipt_sha256": case["receipt_sha256"],
+                "canonical_alias": case["alias"],
+                "canonical_manifest_sha256": case["canonical_manifest_sha256"],
                 "reference_panel_sha256": case["reference_panel_sha256"],
                 "image_sha256": rows["image_sha256"],
                 "frozen_master_commit": rows["frozen_master_commit"],
                 "invocation_sha256": rows["invocation_sha256"],
-                "method": METHOD_KIND,
-                "denovo": False,
             })
             for key in ("paired_input_sha256", "read_sha256",
                         "input_sha256"):

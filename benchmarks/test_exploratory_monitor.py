@@ -1,4 +1,5 @@
-"""No invisible wall/RSS/disk failures may escape supervisor."""
+"""No invisible wall/RSS failure may escape supervisor; free bytes never bind."""
+import os
 import unittest
 from unittest.mock import patch
 
@@ -19,45 +20,33 @@ class TestMonitor(unittest.TestCase):
         self.params = {"wall_seconds": 2400, "rss_bytes": 4_000_000_000,
                        "registry": {}, "baseline": {}, "root": ".",
                        "image_store": ".", "workspace": "."}
-        self.measure = lambda *a: {"incremental_bytes": 1024}
         self.clock = lambda: 10
 
     def test_normal_sampled_monitor(self):
-        result = watch(Dummy(), self.params, measure=self.measure,
-                       rss=lambda pid: 100, clock=self.clock, sleep=lambda s: None)
+        result = watch(Dummy(), self.params, rss=lambda pid: 100,
+                       clock=self.clock, sleep=lambda s: None)
         self.assertEqual(result, 100)
 
     def test_rss_kill(self):
         with self.assertRaisesRegex(GuardExceeded, "observed_rss_limit"):
-            watch(Dummy(), self.params, measure=self.measure,
-                  rss=lambda pid: 4_000_000_001, clock=self.clock, sleep=lambda s: None)
+            watch(Dummy(), self.params, rss=lambda pid: 4_000_000_001,
+                  clock=self.clock, sleep=lambda s: None)
 
-    def test_large_incremental_usage_is_not_a_disk_limit(self):
-        watched = watch(Dummy(), self.params, measure=lambda *a: {
-            "incremental_bytes": 200 * 1024**3}, rss=lambda pid: 0,
-            clock=self.clock, sleep=lambda s: None)
+    def test_large_usage_is_not_a_limit(self):
+        watched = watch(Dummy(), self.params, rss=lambda pid: 0,
+                        clock=self.clock, sleep=lambda s: None)
         self.assertEqual(watched, 0)
 
-    def test_actual_reserve_breach_is_not_unknown_telemetry(self):
-        def reserve_exceeded(*args):
-            raise ValueError("exploration would breach the workspace reserve")
-
-        with self.assertRaisesRegex(GuardExceeded, "disk_limit"):
-            watch(Dummy(), self.params, measure=reserve_exceeded,
-                  rss=lambda pid: 0, clock=self.clock, sleep=lambda s: None)
-
-    def test_bad_policy_measurement_still_fails_closed(self):
-        def bad_policy(*args):
-            raise ValueError("invalid or concurrently active exploration admission")
-
-        with self.assertRaisesRegex(GuardExceeded, "measurement_unavailable"):
-            watch(Dummy(), self.params, measure=bad_policy,
-                  rss=lambda pid: 0, clock=self.clock, sleep=lambda s: None)
+    def test_statvfs_raising_does_not_kill_monitor(self):
+        with patch.object(os, "statvfs", side_effect=OSError("statvfs unavailable")):
+            self.assertEqual(
+                watch(Dummy(), self.params, rss=lambda pid: 100,
+                      clock=self.clock, sleep=lambda s: None), 100)
 
     def test_measurement_failure_kills(self):
         with self.assertRaisesRegex(GuardExceeded, "measurement_unavailable"):
-            watch(Dummy(), self.params, measure=lambda *a: 1/0,
-                  rss=lambda pid: 0, clock=self.clock, sleep=lambda s: None)
+            watch(Dummy(), self.params, rss=lambda pid: 1 / 0,
+                  clock=self.clock, sleep=lambda s: None)
 
     def test_requires_fast_poll(self):
         with self.assertRaises(ValueError):
@@ -82,7 +71,6 @@ class TestMonitor(unittest.TestCase):
         with patch("assembler_bench.exploratory_runtime.monitor.build.os.killpg",
                    side_effect=ProcessLookupError):
             result = watch_build(Exited(), self.params, snapshot=snapshot,
-                                 measure=self.measure,
                                  clock=lambda: 0, sleep=lambda s: None)
         self.assertIsNone(result["peak_rss"])
         self.assertIsNone(result["cid"])
@@ -109,7 +97,6 @@ class TestMonitor(unittest.TestCase):
                    side_effect=ProcessLookupError):
             with self.assertRaisesRegex(GuardExceeded, "measurement_unavailable") as caught:
                 watch_build(Running(), self.params, snapshot=snapshot,
-                            measure=self.measure,
                             clock=lambda: 0, sleep=lambda s: None)
         self.assertEqual(caught.exception.teardown,
                          {"process_group": 434343, "stopped": True})

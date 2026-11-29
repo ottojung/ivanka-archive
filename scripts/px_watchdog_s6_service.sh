@@ -42,12 +42,7 @@ set -- "$@" --storage-conf "$STORAGE_CONF" --graphroot "$GRAPHROOT"
 if [ -n "$STOP" ]; then
     set -- "$@" --stop "$STOP"
 fi
-if [ -n "${WATCHDOG_MIN_FREE:-}" ]; then
-    set -- "$@" --min-free "$WATCHDOG_MIN_FREE"
-fi
-if [ -n "${WATCHDOG_RESERVE:-}" ]; then
-    set -- "$@" --reserve "$WATCHDOG_RESERVE"
-fi
+# Founder Intent 018: available-space gating removed. Ignore stale env vars.
 if [ -n "${WATCHDOG_RSS_LIMIT:-}" ]; then
     set -- "$@" --rss-limit "$WATCHDOG_RSS_LIMIT"
 fi

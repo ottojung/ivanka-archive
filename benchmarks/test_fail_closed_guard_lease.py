@@ -182,32 +182,37 @@ class WatchTeardownTests(unittest.TestCase):
         self.assertEqual(caught.exception.teardown, proof)
         self.assertNotIn("natural_exit", caught.exception.guard_result)
 
-    def test_transient_disk_measurement_failure_fails_closed(self):
+    def test_disk_probe_ignored_and_wall_limit_enforced(self):
         class Live:
             def poll(self):
                 return None
 
-        config = {"rss_bytes": 1000, "wall_seconds": 100, "registry": {},
+        config = {"rss_bytes": 1000, "wall_seconds": 2, "registry": {},
                   "baseline": {}, "root": ".", "image_store": ".",
                   "workspace": "."}
         stopped = []
-        calls = [0]
+        now = [0.0]
 
-        def measure(*args):
-            calls[0] += 1
-            if calls[0] == 1:
-                raise OSError("transient overlay read failure")
-            return {"incremental_bytes": 0}
+        def advance(seconds):
+            now[0] += seconds
 
+        def stop(cid):
+            stopped.append(cid)
+            return {"cid": cid, "container_removed": True,
+                    "fresh_absence_check": True}
+
+        measure = unittest.mock.Mock(side_effect=OSError("obsolete capacity probe"))
         with patch.object(monitor.binding, "read_cid", return_value=CID), \
                 patch.object(monitor.binding, "inspect_pid", return_value=9), \
                 patch.object(monitor.proc, "snapshot", return_value={9: rec(9, 0, 1)}):
             with self.assertRaises(GuardExceeded) as caught:
                 monitor.watch_pilot(
                     Live(), config, cidfile=Path("x.cid"), env={}, measure=measure,
-                    stop=stopped.append, sleep=lambda _: None, clock=lambda: 0.0)
-        self.assertEqual(caught.exception.reason, "measurement_unavailable")
-        self.assertEqual(stopped, [])
+                    stop=stop, sleep=advance, clock=lambda: now[0])
+        measure.assert_not_called()
+        self.assertEqual(caught.exception.reason, "wall_limit")
+        self.assertEqual(stopped, [CID])
+        self.assertEqual(now[0], 2.0)
 
 
 class ExactIdentityTests(unittest.TestCase):

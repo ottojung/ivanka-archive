@@ -163,13 +163,12 @@ def _require_guard_bounds(plan: dict) -> None:
         raise ValueError("plan RSS guard is not 4e9 bytes")
     if guard.get("cpu_allocation") != CPU_ALLOCATION:
         raise ValueError("plan CPU allocation drifted")
-    if guard.get("minimum_free_bytes") != RESERVE_BYTES:
-        raise ValueError("plan reserve guard is not 32GiB")
+    # Founder Intent018: no available-space reserve threshold gate.
     if guard.get("kernel_enforcement") is not False:
         raise ValueError("kernel enforcement must remain false/unclaimed")
 
 
-def preflight(plan: dict, *, free_bytes: int, exclusive_slot: bool,
+def preflight(plan: dict, *, free_bytes=None, exclusive_slot: bool,
               image_present: bool = True, image_rebuilt: bool = False) -> dict:
     """Fail-closed preflight for one guarded remap pilot case."""
     reasons: list[str] = []
@@ -212,9 +211,8 @@ def preflight(plan: dict, *, free_bytes: int, exclusive_slot: bool,
         reasons.append("image_missing")
     if image_rebuilt:
         reasons.append("image_rebuilt")
-    capacity = remap_runner.capacity_decision(int(free_bytes))
-    if not capacity["capacity_admitted"]:
-        reasons.append("reserve")
+    # Founder Intent018: free_bytes is never queried and never gates admission.
+    capacity = remap_runner.capacity_decision(free_bytes)
     admitted = not reasons
     return {
         "schema": PREFLIGHT_SCHEMA,
@@ -425,19 +423,65 @@ def classify_execution(*, returncode: int | None, final_max_exists: bool,
     return "measured", None
 
 
-def retain_case_artifacts(*, attempt_dir: Path, receipt: dict,
-                          logs: dict[str, str | None] | None = None,
-                          extra: dict[str, str] | None = None) -> dict:
+def copy_log_set(*, attempt_dir: Path,
+                 logs: dict[str, str | None] | None,
+                 expected_logs: dict[str, str] | None) -> tuple[dict, dict, dict]:
+    """Copy every expected/provided log exactly once and classify the result.
+
+    The union of expected and provided names prevents an expected artifact
+    from being silently skipped when the runner did not surface a path. Both
+    original bytes (in place) and one copied byte stream are preserved; the
+    returned hashes belong to those exact copied bytes.
+    """
     attempt_dir = Path(attempt_dir)
-    attempt_dir.mkdir(parents=True, exist_ok=True)
-    kept_logs = {}
-    for name, src in (logs or {}).items():
-        if src is None:
+    names = set(expected_logs or {}) | set(logs or {})
+    kept: dict[str, str] = {}
+    missing: dict[str, dict] = {}
+    integrity: dict[str, dict] = {}
+    for name in sorted(names):
+        source_value = (logs or {}).get(name)
+        expected = (expected_logs or {}).get(name)
+        if source_value is None:
+            missing[name] = {"expected_sha256": expected,
+                             "reason": "not_provided"}
+            continue
+        source = Path(source_value)
+        if not source.is_file():
+            missing[name] = {"expected_sha256": expected,
+                             "reason": "source_missing"}
             continue
         dest = attempt_dir / "logs" / Path(name).name
-        digest = _copy_log(Path(src), dest)
-        if digest:
-            kept_logs[dest.name] = digest
+        copied = _copy_log(source, dest)
+        if copied is None:
+            missing[name] = {"expected_sha256": expected,
+                             "reason": "copy_failed"}
+            continue
+        kept[name] = copied
+        if expected is not None and copied != expected:
+            integrity[name] = {"source_sha256": expected,
+                               "copy_sha256": copied}
+    return kept, missing, integrity
+
+
+def retain_case_artifacts(*, attempt_dir: Path, receipt: dict,
+                          logs: dict[str, str | None] | None = None,
+                          extra: dict[str, str] | None = None,
+                          expected_logs: dict[str, str] | None = None,
+                          copied_logs: dict[str, str] | None = None,
+                          missing_logs: dict[str, dict] | None = None,
+                          integrity_failures: dict[str, dict] | None = None) -> dict:
+    attempt_dir = Path(attempt_dir)
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    if copied_logs is None:
+        # Direct callers without a precomputed transaction get one copy pass.
+        kept_logs, missing, integrity = copy_log_set(
+            attempt_dir=attempt_dir, logs=logs,
+            expected_logs=expected_logs)
+    else:
+        # Production passes the already-copied bytes/hashes: never recopy.
+        kept_logs = dict(copied_logs)
+        missing = dict(missing_logs or {})
+        integrity = dict(integrity_failures or {})
     receipt_path = attempt_dir / "receipt.json"
     receipt_sha = _write_json(receipt_path, receipt)
     manifest = {
@@ -445,6 +489,8 @@ def retain_case_artifacts(*, attempt_dir: Path, receipt: dict,
         "attempt_dir": str(attempt_dir),
         "receipt_sha256": receipt_sha,
         "logs": kept_logs,
+        "missing_logs": missing,
+        "log_integrity_failure": integrity,
         "extra": dict(extra or {}),
         "retained": True,
     }
@@ -455,7 +501,8 @@ def retain_case_artifacts(*, attempt_dir: Path, receipt: dict,
 def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
                  output_dir: Path, attempt_dir: Path,
                  runner=None, original_manifest=None, scorer=None,
-                 operator_owner=None, stop_path=None, watchdog_ready=None,
+                 operator_owner=None, stop_path=None, global_stop_path=None,
+                 watchdog_ready=None,
                  watchdog_path=None, watchdog_graphroot=None,
                  guard_root=None, disk_path=None, spawn=None) -> dict:
     """Execute one guarded remap pilot case.
@@ -485,6 +532,7 @@ def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
         manifest = original_manifest or remap_guarded_exec.load_original_input_manifest()
         run_kwargs = dict(output_dir=output_dir, attempt_dir=attempt_dir,
                           owner=operator_owner, stop_path=stop_path,
+                          global_stop_path=global_stop_path,
                           watchdog_ready=watchdog_ready,
                           watchdog_path=watchdog_path,
                           watchdog_graphroot=watchdog_graphroot, spawn=spawn)
@@ -530,6 +578,12 @@ def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
             guard_receipt=run.get("guard_receipt"),
         )
     diagnostics = {}
+    # Forward the audited in-container timing identity into the receipt so a
+    # measured arm records provenance, not just an unbound wall number.
+    if isinstance(run.get("timing_origin"), str):
+        diagnostics["timing_origin"] = run["timing_origin"]
+    if isinstance(run.get("timing_sha256"), str):
+        diagnostics["timing_sha256"] = run["timing_sha256"]
     unavailable = list(remap_runner.NA_METRICS)
     score = None
     seconds = run.get("wall_seconds")
@@ -603,6 +657,39 @@ def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
             "qualification_claim": "NONE",
         }
 
+    # Copy/verify logs BEFORE the receipt is digested: a copy mismatch is an
+    # explicit diagnostic in the receipt, never a silently dropped receipt.
+    copied_logs, missing_logs, integrity_failures = copy_log_set(
+        attempt_dir=attempt_dir, logs=log_paths,
+        expected_logs=run.get("log_sha256") or {})
+    observation = run.get("log_observation")
+    if observation is not None:
+        diagnostics["log_observation"] = observation
+        if observation.get("terminal") is False:
+            diagnostics["logs_undrained"] = observation.get("reason")
+    if integrity_failures:
+        diagnostics["log_integrity_failure"] = integrity_failures
+    expected_names = set(run.get("log_sha256") or {})
+    missing_expected = {name: info for name, info in missing_logs.items()
+                        if name in expected_names}
+    if missing_logs:
+        diagnostics["log_artifact_missing"] = missing_logs
+    if integrity_failures or missing_expected:
+        reason = ("log_integrity_failure" if integrity_failures
+                  else "log_artifact_missing")
+        if status == "measured":
+            status = "failed"
+            failure_reason = reason
+        elif status == "failed" and failure_reason:
+            failure_reason = f"{failure_reason}:{reason}"[:320]
+        # A failed receipt must never carry a measurement: build_receipt
+        # rejects finite score/seconds on unmeasured attempts.
+        score = None
+        seconds = None
+        execution["status"] = status
+        execution["failure_reason"] = failure_reason
+        _write_json(attempt_dir / "execution.json", execution)
+
     receipt = remap_runner.build_receipt(
         plan,
         status=status,
@@ -614,7 +701,9 @@ def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
         score=score,
         seconds=seconds if status == "measured" else None,
     )
-    retain_case_artifacts(attempt_dir=attempt_dir, receipt=receipt, logs=log_paths)
+    retain_case_artifacts(attempt_dir=attempt_dir, receipt=receipt,
+                          copied_logs=copied_logs, missing_logs=missing_logs,
+                          integrity_failures=integrity_failures)
     return receipt
 
 

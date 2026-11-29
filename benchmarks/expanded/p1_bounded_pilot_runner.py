@@ -310,7 +310,7 @@ COPY_OVERLAY_ADMISSION_DIGESTS = {
     "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
                             "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
     "build": ("fail_closed_guard/build.py",
-              "edf6585f84f919db6d677e34a4597dc57e9dcc6d2d77ab06e81ee6c33c9c80dd"),
+              "c7dfaeb37b2c3c3c80b642d0e1482bebef73ad014acae00db4a5c23c532557ae"),
     "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
                      "e00b83adfbf8356f2f92ce92ecd2226854a182d21a21e24ca87d35ed205b5369"),
 }

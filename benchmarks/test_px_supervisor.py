@@ -248,16 +248,21 @@ class SupervisorTests(unittest.TestCase):
             supervisor._run_runner({}, None, 3 * 1024**3)
         self.assertEqual(calls, [3 * 1024**3])
 
-    def test_runner_without_reservation_keyword_is_rejected_without_execution(self):
+    def test_runner_without_reservation_keyword_is_accepted_intent018(self):
         calls = []
 
         def runner(arm, case):
             calls.append((arm, case))
+            return {"outcome": "failure", "failure_reason": "error",
+                    "alias": "PX-R001", "cohort": "physical",
+                    "input_sha256": "f" * 64}
 
         supervisor = self.supervisor(runner)
-        with self.assertRaises(TypeError):
-            supervisor._run_runner({}, None, 3 * 1024**3)
-        self.assertEqual(calls, [])
+        report = supervisor._run_runner(
+            {"alias": "PX-R001", "cohort": "physical", "input_sha256": "f" * 64},
+            None, 3 * 1024**3)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(report["outcome"], "failure")
 
     def test_unclassified_runner_failure_is_rejected(self):
         registry = self.registry()
@@ -298,6 +303,130 @@ class SupervisorTests(unittest.TestCase):
             self.assertNotIn(".fastq", text)
             self.assertNotIn("secret", text)
             self.assertNotIn("/workspace", text)
+
+    def remap_arm(self):
+        case = self.source().case("physical", "PX-R001")
+        return {
+            "tool_id": sched.REMAP_TOOL_ID,
+            "cohort": "physical",
+            "alias": "R001",
+            "input_sha256": case.input_hashes(),
+            "manifest_sha256": "f" * 64,
+            "source_commit": "8458f9e5d34c39a6694b1fb6a40e055d7ce89553",
+            "image_sha256": (
+                "e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d"),
+            "image_digest": (
+                "d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda"),
+        }
+
+    def _remap_supervisor(self, runner):
+        return sup.BackgroundSupervisor(
+            self.registry(), self.baseline(), self.source(), self.px,
+            lambda arm, case, **kwargs: None, remap_runner=runner)
+
+    def test_remap_type_error_after_side_effect_invokes_runner_once(self):
+        calls = []
+
+        def runner(arm, case, *, global_stop_path=None):
+            calls.append(global_stop_path)
+            raise TypeError("runner failed after side effect")
+
+        with self.assertRaisesRegex(TypeError, "runner failed after side effect"):
+            self._remap_supervisor(runner)._run_arm(
+                self.remap_arm(), {}, [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], str(self.px / sup.STOP_FILE))
+
+    def test_remap_value_error_after_side_effect_invokes_runner_once(self):
+        calls = []
+
+        def runner(arm, case, *, global_stop_path=None):
+            calls.append(global_stop_path)
+            raise ValueError("runner failed after side effect")
+
+        with self.assertRaisesRegex(ValueError, "runner failed after side effect"):
+            self._remap_supervisor(runner)._run_arm(
+                self.remap_arm(), {}, [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], str(self.px / sup.STOP_FILE))
+
+    def test_repeated_remap_deferral_is_reported_once(self):
+        arm = self.remap_arm()
+        supervisor = sup.BackgroundSupervisor(
+            self.registry(), self.baseline(), self.source(), self.px,
+            lambda arm, case, **kwargs: None)
+        with (patch.object(sched, "resume", return_value=[arm]),
+              patch.object(sup, "verify_handoff", return_value=True)):
+            result = supervisor.start(armed=True)
+        self.assertEqual(result["status"], "deferred")
+        self.assertEqual(result["deferred"], [sched.receipt_id(arm)])
+
+    def test_service_remap_dispatches_without_global_stop(self):
+        arm = self.remap_arm()
+        calls = []
+
+        def runner(remap_arm, case, *, global_stop_path=None):
+            calls.append((sched.receipt_id(remap_arm), global_stop_path,
+                          (self.px / sup.STOP_FILE).is_file()))
+            return {"outcome": "success"}
+
+        supervisor = sup.BackgroundSupervisor(
+            self.registry(), self.baseline(), self.source(), self.px,
+            lambda arm, case, **kwargs: None, remap_runner=runner)
+        self.assertFalse((self.px / sup.STOP_FILE).exists())
+        with (patch.object(sched, "resume", return_value=[arm]),
+              patch.object(sup, "verify_handoff", return_value=True)):
+            result = supervisor.start(armed=True)
+        self.assertEqual(result["status"], "advanced")
+        self.assertEqual(result["completed"], [sched.receipt_id(arm)])
+        self.assertEqual(calls, [(sched.receipt_id(arm),
+                                  str(self.px / sup.STOP_FILE), False)])
+        # Automatic remap never arms or steals the P1/global STOP.
+        self.assertFalse((self.px / sup.STOP_FILE).exists())
+
+    def test_foreign_stop_race_prevents_remap_dispatch(self):
+        arm = self.remap_arm()
+        calls = []
+
+        def runner(remap_arm, case, **kwargs):
+            calls.append(remap_arm)
+            return {"outcome": "success"}
+
+        def admit_then_stop(*args, **kwargs):
+            (self.px / sup.STOP_FILE).write_text("foreign-p1-owner\n")
+
+        supervisor = sup.BackgroundSupervisor(
+            self.registry(), self.baseline(), self.source(), self.px,
+            lambda arm, case, **kwargs: None, remap_runner=runner)
+        with patch.object(sched, "admit_arm", side_effect=admit_then_stop):
+            outcome = supervisor._run_arm(arm, {}, [])
+        self.assertEqual(outcome, "stopped")
+        self.assertEqual(calls, [])
+        self.assertEqual((self.px / sup.STOP_FILE).read_text(),
+                         "foreign-p1-owner\n")
+
+
+    def test_global_stop_during_remap_prevents_next_spawn(self):
+        first = self.remap_arm()
+        second = dict(first, alias="R002")
+        calls = []
+
+        def runner(arm, case, *, global_stop_path=None):
+            calls.append(sched.receipt_id(arm))
+            # P1 boundary is armed while this remap arm is actually running.
+            (self.px / sup.STOP_FILE).write_text("p1-boundary\n")
+            return {"outcome": "success"}
+
+        supervisor = sup.BackgroundSupervisor(
+            self.registry(), self.baseline(), self.source(), self.px,
+            lambda arm, case, **kwargs: None, remap_runner=runner)
+        with (patch.object(sched, "resume", return_value=[first, second]),
+              patch.object(sup, "verify_handoff", return_value=True)):
+            result = supervisor.start(armed=True)
+        self.assertEqual(calls, [sched.receipt_id(first)])
+        self.assertEqual(result["status"], "stopped")
+        self.assertEqual(result["completed"], [sched.receipt_id(first)])
+        self.assertEqual((self.px / sup.STOP_FILE).read_text(), "p1-boundary\n")
 
 
 if __name__ == "__main__":

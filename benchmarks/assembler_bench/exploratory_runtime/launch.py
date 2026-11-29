@@ -7,7 +7,6 @@ import subprocess
 import time
 from pathlib import Path
 
-from assembler_bench.exploratory_space import admit_reserve
 
 from fail_closed_guard import heartbeat, identity, lease, teardown, watchdog_contract
 from fail_closed_guard import proc as process_snapshot
@@ -47,7 +46,8 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
         else:
             lease.require_clear(root, guard_env,
                                 watchdog_path=heartbeat.alive_path(root))
-        admit_reserve(reg, base, root, base["image_store"], base["workspace"], reserve_bytes)
+        # Founder Intent 018: no available-space admission gate.
+        del reserve_bytes
         ident = tool + "-" + str(time.time_ns())
         argv, cidfile = bind_pilot(root, mode, argv, ident)
         # Ownership is durably recorded before a process/container exists, so

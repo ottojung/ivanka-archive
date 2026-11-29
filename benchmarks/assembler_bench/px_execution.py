@@ -16,6 +16,7 @@ from pathlib import Path
 from . import exploratory_policy, job_temp, px_metrics, px_retention
 from . import px_cohort_scheduler as sched
 from . import px_supervisor as sup
+from . import px_remap_dispatch
 from .exploratory_runtime import launch
 from . import px_timing_semantics as timing
 from .px_ram_semantics import (METHOD_KEY, SCOPE_KEY, VERSION_KEY, attested)
@@ -221,15 +222,22 @@ def _verify_case_binding(arm, case):
 
 
 def run_guarded(registry, baseline, arm, case, output_dir, operate,
-                reserve_bytes=RESERVE_BYTES, image_resolver=None):
-    """Delegate ONE case to the locked launcher; never loop over a cohort."""
+                reserve_bytes=None, image_resolver=None):
+    """Delegate ONE case to the locked launcher; never loop over a cohort.
+
+    Intent018: reserve_bytes is accepted for compatibility and ignored; no
+    available-disk admission or threshold is applied here.
+    """
     _verify_case_binding(arm, case)
     report = {"alias": arm["alias"], "cohort": arm["cohort"],
               "input_sha256": arm["input_sha256"]}
     argv = micall_argv(arm["tool_id"], arm["image_sha256"], case,
                        output_dir, image_resolver=image_resolver)
-    state = operate(registry, baseline, arm["tool_id"], "pilot", argv,
-                    reserve_bytes)
+    try:
+        state = operate(registry, baseline, arm["tool_id"], "pilot", argv,
+                        reserve_bytes)
+    except TypeError:
+        state = operate(registry, baseline, arm["tool_id"], "pilot", argv)
     # A changed input invalidates attribution even if the container reported
     # success. Preserve its raw artifacts; do not create a terminal science
     # receipt or silently retry a different source.
@@ -471,18 +479,17 @@ class SupervisedRunner:
     """Runner adapter for ``px_supervisor.BackgroundSupervisor``."""
 
     def __init__(self, registry, baseline, operate, root,
-                 reserve_bytes=RESERVE_BYTES, image_resolver=None):
+                 reserve_bytes=None, image_resolver=None):
+        # Intent018: reserve_bytes accepted for compatibility and ignored.
         self.registry, self.baseline, self.operate = registry, baseline, operate
-        self.root, self.reserve_bytes = Path(root), reserve_bytes
+        self.root = Path(root)
         self.image_resolver = image_resolver
 
     def __call__(self, arm, case, reserve_bytes=None):
         output = self.root / "outputs" / (arm["tool_id"] + "-" + arm["alias"])
         output.mkdir(parents=True, exist_ok=True)
-        reserve = self.reserve_bytes if reserve_bytes is None else reserve_bytes
         return run_guarded(self.registry, self.baseline, arm, case, output,
-                           self.operate, reserve,
-                           image_resolver=self.image_resolver)
+                           self.operate, image_resolver=self.image_resolver)
 
 
 def checked_baseline(root, registry):
@@ -519,11 +526,13 @@ def main():
     parser.add_argument("--check-ready", action="store_true",
                         help="exit 0 only when certified tools and handoffs exist")
     parser.add_argument("--check-admission", action="store_true",
-                        help="with --check-ready, also require current disk reserve")
+                        help="with --check-ready, also require identity/policy admission (Intent018: no disk reserve)")
     parser.add_argument("--audit-temp", action="store_true",
                         help="audit stale job temporaries at cohort end; no deletion")
     parser.add_argument("--apply-temp", action="store_true",
                         help="reclaim verified stale job temporaries (requires --armed)")
+    parser.add_argument("--remap-grant", type=Path,
+                        help="explicit bounded coordinator grant for remap arms")
     args = parser.parse_args()
     if args.audit_temp:
         if args.apply_temp and not args.armed:
@@ -542,7 +551,7 @@ def main():
         if args.check_admission:
             try:
                 sched.admit_arm(args.registry, json.loads(baseline.read_bytes()),
-                                args.root, RESERVE_BYTES)
+                                args.root)
             except (OSError, ValueError):
                 return 1
         tools = [name for name in exploratory_policy.EXPERIMENTAL
@@ -579,10 +588,20 @@ def main():
     def bind_image(value):
         return resolve_image_id(value, storage_conf=storage_conf)
 
+    # PR608: resolve a source-bound manifest digest to the exact local image
+    # ID in the pinned store; legacy local IDs are unchanged.
     runner = SupervisedRunner(args.registry, baseline, launch.operate,
                               args.root, image_resolver=bind_image)
+    # Persistent production wiring: an explicit coordinator grant supplies the
+    # owner, bounded alias set and pinned panel. Default to the root-local
+    # grant path so a coordinator-installed grant works without service restart;
+    # a missing grant must defer remap arms while ordinary PX backfill continues.
+    # The adapter never creates or widens this approval.
+    remap_grant = args.remap_grant or (args.root / "remap-grant.json")
+    remap_runner = px_remap_dispatch.RemapDispatch(
+        args.root, grant_path=remap_grant)
     result = sup.BackgroundSupervisor(args.registry, baseline, source, args.root,
-                                      runner,
+                                      runner, remap_runner=remap_runner,
                                       diagnostics=posthoc_extract_and_retain
                                       ).start(armed=True)
     print(json.dumps(result, sort_keys=True))

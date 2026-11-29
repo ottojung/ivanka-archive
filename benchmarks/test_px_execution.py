@@ -494,7 +494,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("flock -n", text)
         self.assertIn("$STOP", text)
         self.assertIn("--check-ready --check-admission", text)
-        self.assertIn('sleep 60\n        continue', text)
+        self.assertIn('sleep 2\n        continue', text)
+        self.assertIn('sleep 5\ndone', text)
+        self.assertNotIn('sleep 60', text)
         self.assertIn("--supervise --armed", text)
         self.assertNotIn("--memory", text)
         # s6 runs from the PX data root: both package roots must be
@@ -552,6 +554,111 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("armed", result.stderr)
 
+    def test_cli_supervise_defaults_remap_grant_path(self):
+        registry = self.promoted_registry()
+        baseline = write_json(self.px / "storage-baseline.json", {"ok": True})
+        calls = {}
+
+        class FakeDispatch:
+            def __init__(self, root, *, grant_path, **kwargs):
+                calls["root"] = Path(root)
+                calls["grant_path"] = Path(grant_path)
+                calls["kwargs"] = kwargs
+
+        class FakeSupervisor:
+            def __init__(self, *args, **kwargs):
+                calls["remap_runner"] = kwargs.get("remap_runner")
+
+            def start(self, armed=True):
+                calls["armed"] = armed
+                return {"status": "noop"}
+
+        argv = ["px_execution", "--registry", str(registry), "--root",
+                str(self.px), "--supervise", "--armed"]
+        with (patch.object(sys, "argv", argv),
+              patch.object(exe.exploratory_policy, "checked",
+                           return_value={"policy": {
+                               "dedicated_podman_storage_conf": "/dev/null"}}),
+              patch.object(exe, "checked_baseline", return_value=baseline),
+              patch.object(exe, "load_cohort", return_value=self.source()),
+              patch.object(exe.px_remap_dispatch, "RemapDispatch", FakeDispatch),
+              patch.object(sup, "BackgroundSupervisor", FakeSupervisor),
+              patch("builtins.print")):
+            rc = exe.main()
+        self.assertEqual(rc, None)
+        self.assertEqual(calls["root"], self.px)
+        self.assertEqual(calls["grant_path"], self.px / "remap-grant.json")
+        self.assertIsInstance(calls["remap_runner"], FakeDispatch)
+        self.assertTrue(calls["armed"])
+
+    def test_remap_default_grant_path_defers_then_accepts_live_grant(self):
+        root = self.px
+        panel = self.root / "panel.json"
+        panel.write_bytes(b'{"cases":[]}\n')
+        dispatch = exe.px_remap_dispatch.RemapDispatch(
+            root, grant_path=root / "remap-grant.json", clock=lambda: 1000.0)
+        self.assertEqual(dispatch.grant_path, root / "remap-grant.json")
+        # Missing grant fails closed; no file is created by the adapter.
+        with self.assertRaises(OSError):
+            dispatch._grant("R001")
+        self.assertFalse(dispatch.grant_path.exists())
+        # Coordinator installs a bounded grant later: same dispatch instance
+        # reads it fresh, no service restart required.
+        grant = {
+            "schema": exe.px_remap_dispatch.GRANT_SCHEMA,
+            "operator": "px-operator",
+            "aliases": ["R001"],
+            "cohorts": [],
+            "panel_path": str(panel),
+            "panel_sha256": hashlib.sha256(panel.read_bytes()).hexdigest(),
+            "acceptance_effect": "none",
+            "expires_at_utc": 2000,
+        }
+        dispatch.grant_path.write_text(json.dumps(grant))
+        operator, bound_panel, expires = dispatch._grant("R001")
+        self.assertEqual(operator, "px-operator")
+        self.assertEqual(bound_panel, panel)
+        self.assertEqual(expires, 2000)
+
+    def test_remap_dispatch_precheck_never_queries_space_intent018(self):
+        conf = self.root / "storage.conf"
+        conf.write_text("[storage]\ngraphroot = '/tmp/px-store'\n"
+                        "runroot = '/tmp/px-run'\n")
+
+        class Probes:
+            def lock_free(self, path):
+                return True
+
+            def stop(self, path):
+                return {"armed": True, "owner": "px-operator"}
+
+            def watchdog(self, path, graphroot, snapshot=None):
+                return {"ready": True}
+
+        config = exe.px_remap_dispatch.cli.ReadinessConfig(storage_conf=conf)
+        dispatch = exe.px_remap_dispatch.RemapDispatch(
+            self.px, grant_path=self.px / "remap-grant.json",
+            config=config, probes=Probes())
+        with (patch("shutil.disk_usage",
+                    side_effect=AssertionError("space query forbidden")),
+              patch("os.statvfs",
+                    side_effect=AssertionError("space query forbidden")),
+              patch("assembler_bench.exploratory_space.available",
+                    side_effect=AssertionError("space query forbidden")),
+              patch("fail_closed_guard.disk.check_reserve",
+                    side_effect=AssertionError("space query forbidden"))):
+            # Honest precheck: no supervisor lock is held; global STOP absent.
+            self.assertEqual(
+                dispatch._precheck(
+                    "px-operator", global_stop_path=self.px / sup.STOP_FILE), [])
+            foreign = self.px / sup.STOP_FILE
+            foreign.write_text("foreign-p1-owner\n")
+            self.assertEqual(
+                dispatch._precheck(
+                    "px-operator", global_stop_path=foreign),
+                ["global_stop_armed"])
+            foreign.unlink()
+
     def test_check_ready_refuses_unproven_tools(self):
         env = dict(os.environ, PYTHONPATH=str(ROOT / "benchmarks"))
         registry = json.loads(REGISTRY.read_text())
@@ -562,7 +669,7 @@ class IntegrationTests(unittest.TestCase):
             capture_output=True, text=True, env=env, check=False)
         self.assertEqual(result.returncode, 1)
 
-    def test_check_admission_requires_disk_headroom_before_handoffs(self):
+    def test_check_admission_is_identity_only_intent018(self):
         registry = self.promoted_registry()
         baseline = write_json(self.px / "budget-baseline.json", {"test": True})
         argv = ["px_execution", "--registry", str(registry), "--root",
@@ -571,11 +678,10 @@ class IntegrationTests(unittest.TestCase):
               patch.object(exe.exploratory_policy, "checked", return_value={}),
               patch.object(exe, "checked_baseline", return_value=baseline),
               patch.object(sched, "admit_arm",
-                           side_effect=ValueError("workspace reserve")) as admit,
+                           side_effect=ValueError("identity/policy")) as admit,
               patch.object(sup, "verify_handoff") as handoff):
             self.assertEqual(exe.main(), 1)
-            admit.assert_called_once_with(registry, {"test": True}, self.px,
-                                          exe.RESERVE_BYTES)
+            admit.assert_called_once_with(registry, {"test": True}, self.px)
             handoff.assert_not_called()
             self.assertFalse((self.px / "receipts").exists())
 

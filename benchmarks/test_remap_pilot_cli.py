@@ -263,15 +263,16 @@ class RemapPilotCliTests(unittest.TestCase):
         self.assertTrue(payload["admitted"])
         self.assertFalse(payload["executed"])
 
-    def test_cli_exit_two_on_below_reserve(self):
-        self.probe.free = runner.RESERVE_BYTES - 1
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
-            rc = cli.main(self.cli_args(), config=self.config, probes=self.probe)
-        self.assertEqual(rc, cli.EXIT_BLOCKED)
-        payload = json.loads(stdout.getvalue())
-        self.assertIn("reserve", payload["blockers"])
-        self.assertFalse(payload["admitted"])
+    def test_cli_has_no_free_space_gate_intent018(self):
+        self.probe.free = 0
+        with patch.object(self.probe, "disk_free",
+                          side_effect=AssertionError("space queried")):
+            report = self.report()
+        self.assertTrue(report["admitted"], report["blockers"])
+        self.assertNotIn("reserve", report["blockers"])
+        self.assertNotIn("capacity_unreadable", report["blockers"])
+        self.assertEqual(report["capacity"]["gate"], "removed_intent_018")
+        self.assertTrue(report["capacity"]["capacity_admitted"])
 
     def test_manifest_sha_pin_is_not_bypassable(self):
         bad = replace(self.config, manifest_sha256="0" * 64)
@@ -429,17 +430,24 @@ class RemapPilotCliTests(unittest.TestCase):
                                     for b in report["blockers"]))
                 self.assertEqual(calls, [])
 
-    def test_execute_rejects_below_reserve_and_held_slot(self):
-        for mutate in (lambda: setattr(self.probe, "free",
-                                       runner.RESERVE_BYTES - 1),
-                       lambda: setattr(self.probe, "lock", False)):
-            with self.subTest():
-                mutate()
-                calls = []
-                rc, report = self.run_execute(calls)
-                self.assertEqual(rc, cli.EXIT_BLOCKED)
-                self.assertFalse(report["executed"])
-                self.assertEqual(calls, [])
+    def test_execute_rejects_held_slot_but_not_free_space_intent018(self):
+        # Zero/free-space observations are not admission inputs under Intent018.
+        self.probe.free = 0
+        with patch.object(self.probe, "disk_free",
+                          side_effect=AssertionError("space queried")):
+            calls = []
+            rc, report = self.run_execute(calls)
+        self.assertEqual(rc, cli.EXIT_ADMITTED)
+        self.assertTrue(report["execution_authorized"])
+        self.assertTrue(report["readiness"]["admitted"])
+        self.assertEqual(len(calls), 1)
+        self.probe.lock = False
+        calls = []
+        rc, report = self.run_execute(calls)
+        self.assertEqual(rc, cli.EXIT_BLOCKED)
+        self.assertIn("exclusive_slot", report["blockers"])
+        self.assertFalse(report["executed"])
+        self.assertEqual(calls, [])
 
     def test_execute_rejects_stop_owner_mismatch(self):
         self.probe.stop_state = {"armed": True, "owner": "someone-else"}

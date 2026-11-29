@@ -82,7 +82,7 @@ class GuardSourceIdentityTests(unittest.TestCase):
     def test_no_self_referential_commit_pin(self):
         self.assertFalse(hasattr(guard_source, "CONTROL_HEAD"))
         self.assertEqual(guard_source.DEPLOYED_HEAD,
-                         "678ee5c5b9f4898041346ff51250ada7d73917d0")
+                         "405543b25b1a7893383ff4597873383db7ad853e")
 
     def test_staged_git_checkout_head_is_checked(self):
         _init_git(self.deployed)

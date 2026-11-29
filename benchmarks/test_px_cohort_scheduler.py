@@ -1,6 +1,7 @@
 """Adversarial proofs for canonical aliases and the resumable PX planner."""
 import hashlib
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from assembler_bench import exploratory_policy
 from assembler_bench import px_cohort_scheduler as sched
+from assembler_bench import px_execution as exe
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "benchmarks/assembler_bench/exploratory_candidates.json"
@@ -453,15 +455,103 @@ class PlannerTests(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
         with patch("assembler_bench.exploratory_space.available",
-                   return_value=100 * 1024**3):
+                   side_effect=OSError("statvfs unavailable")):
             decision = sched.admit_arm(registry, baseline, root, 1024**3)
         self.assertEqual(decision["admitted_reservation_bytes"], 1024**3)
-        with (patch("assembler_bench.exploratory_space.available",
-                    return_value=0),
-              self.assertRaisesRegex(ValueError, "disk budget|workspace reserve")):
-            sched.admit_arm(registry, baseline, root, 1024**3)
-        with self.assertRaisesRegex(ValueError, "reservation"):
+        with patch("assembler_bench.exploratory_space.available", side_effect=AssertionError("capacity probe forbidden")):
             sched.admit_arm(registry, baseline, root, 8 * 1024**3)
+
+
+class RemapReceiptImportTests(unittest.TestCase):
+    R001_RECEIPT = Path(
+        "/workspace/YCFluvWKhAem0xYTtXHk3v-r001-remap015ycf-attempt/receipt.json")
+
+    def r001_arm(self):
+        return {
+            "tool_id": sched.REMAP_TOOL_ID,
+            "cohort": "physical",
+            "alias": "R001",
+            "input_sha256": {
+                "R1": "680e9daf815205f166731de6b986bce3a67a1f4a83fee5dffce6b0bb7dd41862",
+                "R2": "95717103a1462813a1e05bda79b75e82f165976c62b8fd7d178cb69ca39f468f",
+            },
+            "manifest_sha256": "0458bf5e59daf575203594355fac7a5f81f27a07ef80c61e43121dd201074ca8",
+            "source_commit": "8458f9e5d34c39a6694b1fb6a40e055d7ce89553",
+            "image_sha256": "e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d",
+            "image_digest": "sha256:d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda",
+        }
+
+    @unittest.skipUnless(R001_RECEIPT.is_file(), "actual R001 receipt not present")
+    def test_import_genuine_r001_receipt_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            arm = self.r001_arm()
+            source_bytes = self.R001_RECEIPT.read_bytes()
+            written = sched.import_genuine_remap_receipt(root, arm, self.R001_RECEIPT)
+            self.assertEqual(written, sched.remap_receipt_path(root, "R001"))
+            self.assertEqual(written.read_bytes(), source_bytes)
+            self.assertIsNotNone(sched.verify_remap_receipt(root, arm))
+
+    @unittest.skipUnless(R001_RECEIPT.is_file(), "actual R001 receipt not present")
+    def test_import_genuine_r001_identical_accepted_different_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            arm = self.r001_arm()
+            source_bytes = self.R001_RECEIPT.read_bytes()
+            first = sched.import_genuine_remap_receipt(root, arm, self.R001_RECEIPT)
+            second = sched.import_genuine_remap_receipt(root, arm, self.R001_RECEIPT)
+            self.assertEqual(first, second)
+            self.assertEqual(first.read_bytes(), source_bytes)
+            canonical = sched.remap_receipt_path(root, "R001")
+            mutated = json.loads(source_bytes)
+            mutated["status"] = "failed"
+            bad = root / "bad.json"
+            bad.write_text(json.dumps(mutated))
+            with self.assertRaisesRegex(ValueError, "different canonical remap receipt already exists|does not verify"):
+                sched.import_genuine_remap_receipt(root, arm, bad)
+            self.assertEqual(canonical.read_bytes(), source_bytes)
+
+    def test_publish_immutable_remap_receipt_is_atomic_non_overwriting(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            blob = b"{\"ok\":true}\n"
+            target = sched.publish_immutable_remap_receipt(root, "R001", blob)
+            self.assertEqual(target.read_bytes(), blob)
+            with self.assertRaises(FileExistsError):
+                sched.publish_immutable_remap_receipt(root, "R001", b"different\n")
+            self.assertEqual(target.read_bytes(), blob)
+
+
+class PublicRemapPlanTests(unittest.TestCase):
+    REMAP_REGISTRY = Path(
+        "/workspace/YCFluvWKhAem0xYTtXHk3v-r002-remap-registry-intent018-dc4d2507.json")
+    PX_REGISTRY = Path(
+        "/workspace/ivanka-exploratory-ten-20261121/"
+        "private-frozen-ten-pilot-registry-20gib-unicycler-canonical-20261128.json")
+
+    @unittest.skipUnless(
+        REMAP_REGISTRY.is_file() and PX_REGISTRY.is_file(),
+        "private registries not present")
+    def test_enabled_plan_exports_662_arms_without_private_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shutil.copyfile(self.REMAP_REGISTRY,
+                            root / sched.REMAP_REGISTRY_NAME)
+            plan = sched.build_plan(self.PX_REGISTRY, exe.load_cohort(), root)
+            arms = plan["remap_arms"]
+            self.assertEqual(len(arms), 662)
+            self.assertEqual(len({sched.receipt_id(a) for a in arms}), 662)
+            self.assertEqual(sum(a["cohort"] == "physical" for a in arms), 198)
+            self.assertEqual(sum(a["cohort"] == "synthetic" for a in arms), 464)
+            blob = json.dumps(plan, sort_keys=True)
+            for token in ("/workspace", "/home/", ".fastq", "patient_id"):
+                self.assertNotIn(token, blob)
+            for arm in arms:
+                self.assertNotIn("truth_manifest", arm)
+                self.assertNotIn("truth_fasta", arm)
+                if arm["cohort"] == "synthetic":
+                    self.assertTrue(arm["source_id"])
+                    self.assertTrue(arm["truth_sha256"])
 
 
 if __name__ == "__main__":

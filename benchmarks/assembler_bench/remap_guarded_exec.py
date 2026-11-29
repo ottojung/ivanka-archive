@@ -12,13 +12,16 @@ No frozen source, image, result, registry or qualification input is changed.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
-from fail_closed_guard import disk, p1_harness
+from fail_closed_guard import p1_harness
 from fail_closed_guard import proc
 # Re-exported guard modules so integration tests can inject only low-level
 # seams (CID inspect, /proc snapshot, podman CLI result, disk usage).
@@ -180,9 +183,10 @@ def pinned_plan_argv(plan: dict, cidfile) -> list[str]:
     reads = tuple((plan.get("inputs") or {}).get("read_basenames") or [])
     if len(reads) != 2:
         raise ValueError("plan lacks attested read basenames")
+    image_id = (plan.get("image") or {}).get("id")
     launcher.assert_reference_blind(
         argv, allowed_values=allowed, expected_sources=sources,
-        denovo=False, reads=reads)
+        denovo=False, reads=reads, image_id=image_id)
     return argv
 
 
@@ -214,8 +218,65 @@ def _guard_receipt(result, *, plan, samples, unmount_proof) -> dict:
     }
 
 
+TIMING_ORIGIN = "micall_in_container_monotonic_v1"
+
+
+def _timing_path(attempt_dir):
+    path = Path(attempt_dir) / "timing.json"
+    if path.is_symlink() or not path.is_file():
+        return None
+    return path
+
+
+def timing_digest_from_attempt(attempt_dir):
+    """SHA-256 of the exact regular timing bytes retained by the container."""
+    path = _timing_path(attempt_dir)
+    if path is None:
+        return None
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def wall_seconds_from_attempt(attempt_dir, *, wall_limit=None,
+                              expected_sha256=None):
+    """Read the real in-container wall time from the retained timing record.
+
+    ``wall_limit`` binds the value to the plan's frozen guard; ``expected_sha256``
+    binds the parsed bytes to a previously computed digest so a file changed
+    between hashing and parsing cannot pair old seconds with a new identity.
+    """
+    path = _timing_path(attempt_dir)
+    if path is None:
+        return None
+    try:
+        raw = path.read_bytes()
+        record = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        return None
+    exit_code = record.get("exit_code")
+    if (type(exit_code) is not int or isinstance(exit_code, bool)
+            or exit_code != 0):
+        return None
+    if record.get("timing_origin") != TIMING_ORIGIN:
+        return None
+    seconds = record.get("seconds")
+    limit = wall_limit if wall_limit is not None else float("inf")
+    if (type(seconds) not in (int, float) or isinstance(seconds, bool)
+            or not math.isfinite(seconds) or not 0 < seconds <= limit):
+        return None
+    return float(seconds)
+
+
 def run_guarded_case(plan: dict, original_manifest: dict, *, output_dir, attempt_dir,
-                     owner=None, stop_path=None, watchdog_ready=None,
+                     owner=None, stop_path=None, global_stop_path=None,
+                     watchdog_ready=None,
                      watchdog_path=None, watchdog_graphroot=None,
                      spawn=None, env=None, guard_root=GUARD_ROOT,
                      disk_path=WORKSPACE, clock=None,
@@ -250,16 +311,11 @@ def run_guarded_case(plan: dict, original_manifest: dict, *, output_dir, attempt
         # record bound to the exact graphroot is mandatory. No ambient watchdog.
         state.update(status="failed", failure_reason="watchdog_not_bound")
         return state
-    # Independent reserve check also happens inside the harness under the
-    # lock and on every watcher sample; this early check avoids any setup.
-    try:
-        free = disk.check_reserve(str(disk_path), RESERVE_BYTES, usage=disk_usage)
-    except GuardExceeded as exc:
-        state.update(status="failed", failure_reason="reserve_shortfall")
-        state["capacity"] = {"admitted": False, "reason": exc.reason, "detail": str(exc)}
-        return state
-    state["capacity"] = {"admitted": True, "free_bytes": int(free),
-                         "reserved_bytes": RESERVE_BYTES}
+    # Intent018: no available-disk query/threshold in remap dispatch. The
+    # global STOP is NOT checked here or in active samples: arming a P1
+    # boundary during a running arm must never preempt it. It is checked once
+    # inside the authoritative guard lock before lease acquisition.
+    state["capacity"] = {"admitted": True, "admission": "identity_only_intent018"}
 
     attempt_dir.mkdir(parents=True, exist_ok=True)
     launcher.setup_bad_cycles(attempt_dir)
@@ -297,8 +353,11 @@ def run_guarded_case(plan: dict, original_manifest: dict, *, output_dir, attempt
     counter = {"samples": 0}
 
     def checked_ready():
-        # Called by the harness on every sample alongside emitter.refresh().
+        # Active samples must never observe the global STOP: a boundary armed
+        # mid-arm only blocks the NEXT spawn. The current arm finishes naturally.
         counter["samples"] += 1
+        if watchdog_ready is None:
+            return True
         return watchdog_ready()
 
     def do_spawn(cidfile, spawn_env):
@@ -315,21 +374,40 @@ def run_guarded_case(plan: dict, original_manifest: dict, *, output_dir, attempt
         proc = holder.get("proc")
         return proc is not None and proc.poll() is None
 
+    class AuthoritativePilotLock:
+        """Real guard lock; recheck global STOP once before lease acquisition."""
+
+        def __enter__(self):
+            self.inner = harness.ExclusiveLock(
+                LOCK_PATH if guard_root == GUARD_ROOT
+                else guard_root / ".global-worker.lock")
+            self.inner.__enter__()
+            try:
+                if (global_stop_path is not None
+                        and Path(global_stop_path).is_file()):
+                    raise GuardExceeded("global_stop")
+            except BaseException:
+                self.inner.__exit__()
+                raise
+            return self
+
+        def __exit__(self, *exc):
+            return self.inner.__exit__(*exc)
+
     outcome = None
     try:
         outcome = harness.run_prospective(
             owner=owner, lease_root=guard_root, stop_path=stop_path,
             disk_path=disk_path, spawn=do_spawn, env=guard_env,
-            lock=harness.ExclusiveLock(LOCK_PATH if guard_root == GUARD_ROOT
-                                       else guard_root / ".global-worker.lock"),
-            watchdog_ready=(checked_ready if watchdog_ready is not None else None),
+            lock=AuthoritativePilotLock(),
+            watchdog_ready=(checked_ready
+                            if watchdog_ready is not None else None),
             watchdog_path=watchdog_path, watchdog_graphroot=watchdog_graphroot,
-            disk_reserve_bytes=RESERVE_BYTES, disk_usage=disk_usage,
             limit=int(plan["guard"]["rss_limit_bytes"]),
             wall_seconds=int(plan["guard"]["wall_seconds"]),
             running=running,
-            measure=lambda: disk.check_reserve(str(disk_path), RESERVE_BYTES,
-                                               usage=disk_usage),
+            # Founder Intent018: no available-space query or reserve gate.
+            measure=lambda: True,
             snapshot=proc.snapshot, clock=clock, sleep=sleep,
             attestation={"method": monitor.BOUND_ATTESTATION[METHOD_KEY],
                          "version": monitor.BOUND_ATTESTATION[VERSION_KEY]},
@@ -369,6 +447,18 @@ def run_guarded_case(plan: dict, original_manifest: dict, *, output_dir, attempt
                 }
                 proc_handle = holder.get("proc")
                 state["returncode"] = proc_handle.poll() if proc_handle else None
+                timing_sha = timing_digest_from_attempt(attempt_dir)
+                if timing_sha is None:
+                    raise ValueError("wall timing digest unavailable")
+                measured = wall_seconds_from_attempt(
+                    attempt_dir,
+                    wall_limit=int(plan["guard"]["wall_seconds"]),
+                    expected_sha256=timing_sha)
+                if measured is None:
+                    raise ValueError("wall timing record missing or unbound")
+                state["wall_seconds"] = measured
+                state["timing_sha256"] = timing_sha
+                state["timing_origin"] = TIMING_ORIGIN
                 if state["returncode"] == 0:
                     state["status"] = "finished"
                 else:
@@ -385,6 +475,41 @@ def run_guarded_case(plan: dict, original_manifest: dict, *, output_dir, attempt
         state["lease_state"] = "active_unreleased_or_unproven"
         state["status"] = "failed"
     state["log_paths"] = {LOG_NAMES[0]: str(stdout), LOG_NAMES[1]: str(stderr)}
+    # A failed pre-bind launch can copy logs before the child has exited and
+    # flushed. Prove the exact launcher exited (bounded), then hash the final
+    # bytes. Blind sleeps with a live unbound container are never used.
+    proc_handle = holder.get("proc")
+    if proc_handle is not None and proc_handle.poll() is None:
+        waiter = getattr(proc_handle, "wait", None)
+        if callable(waiter):
+            try:
+                waiter(timeout=30)
+            except Exception as exc:
+                state.update(status="failed",
+                             failure_reason="launcher_exit_unproven:" +
+                             type(exc).__name__)
+        else:
+            # Compatibility: some test doubles expose poll() without wait().
+            deadline = time.time() + 30
+            while proc_handle.poll() is None and time.time() < deadline:
+                time.sleep(0.05)
+    state["launcher_exited"] = (proc_handle is None
+                                or proc_handle.poll() is not None)
+    if not state["launcher_exited"]:
+        failure = str(state.get("failure_reason") or "")
+        state["failure_reason"] = (failure + ":launcher_exit_unproven")[:320] \
+            if failure else "launcher_exit_unproven"
+        # No exit proof means bytes may still be written: do not describe them
+        # as drained, hashed or terminally retained.
+        state["log_observation"] = {"terminal": False,
+                                    "reason": "launcher_exit_unproven"}
+        return state
+    log_hashes = {}
+    for path in (stdout, stderr):
+        if path.is_file():
+            log_hashes[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    state["log_sha256"] = log_hashes
+    state["log_observation"] = {"terminal": True, "reason": None}
     return state
 
 

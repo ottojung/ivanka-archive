@@ -175,6 +175,7 @@ def build_evidence(snapshot, receipts, original_runs):
             "source_commit": entry.get("source_commit"),
             "adapter_commit": entry.get("adapter_commit"),
             "image_sha256": entry.get("image_sha256"),
+            "container_image": entry.get("container_image"),
             "status": "measured" if entry.get("results_status", "").startswith(
                 "verified-") else "pending",
             "cases": [],

@@ -1,5 +1,6 @@
-"""Adversarial proofs that a disk_stop retry never spends its attempt at low headroom."""
+"""Retries bind identity and worker ownership, never available filesystem bytes."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,14 +31,11 @@ class DiskRetryAdmissionTests(unittest.TestCase):
         provenance.start()
         self.addCleanup(provenance.stop)
 
-        def space_gate(registry, baseline, root, image_store, workspace, proposed):
-            if proposed > 1024**3:
-                raise ValueError("exploration would breach the workspace reserve")
-            return {"free_bytes": 100 * 1024**3,
-                    "admitted_reservation_bytes": proposed}
+        def admission_gate(registry, baseline, root, image_store, workspace, proposed):
+            return {"admitted_reservation_bytes": proposed}
 
         gate = patch("assembler_bench.exploratory_space.admit_reserve",
-                     side_effect=space_gate)
+                     side_effect=admission_gate)
         gate.start()
         self.addCleanup(gate.stop)
         # These proofs need one deterministic arm, not the whole 662-case plan.
@@ -95,57 +93,61 @@ class DiskRetryAdmissionTests(unittest.TestCase):
 
     def disk_failure(self, calls):
         def runner(case_arm, case, *, reserve_bytes):
-            calls.append(case_arm["alias"])
+            calls.append((case_arm["alias"], reserve_bytes))
             return {"outcome": "failure", "failure_reason": "disk_stop",
                     "alias": case_arm["alias"], "cohort": case_arm["cohort"],
                     "input_sha256": case_arm["input_sha256"]}
         return runner
 
-    def test_reservation_is_strictly_larger_and_bounded(self):
-        self.assertEqual(admission.proposed_reservation(1024**3), 2 * 1024**3)
+    def success_report(self, case_arm):
+        return {"outcome": "success", "output_path": self.out,
+                "alias": case_arm["alias"], "cohort": case_arm["cohort"],
+                "input_sha256": case_arm["input_sha256"],
+                "seconds": 1.0, "peak_rss": 1_000_000,
+                "runner_receipt_sha256": "c" * 64}
+
+    def test_reservation_unchanged_and_bounded(self):
+        self.assertEqual(admission.proposed_reservation(1024**3), 1024**3)
         self.assertEqual(admission.proposed_reservation(3 * 1024**3, 1024**3),
-                         4 * 1024**3)
-        for reserve, extra in ((0, 1), (1024**3, 0), (3 * 1024**3, 2 * 1024**3),
-                               (1024**3, 4 * 1024**3), (True, 1)):
+                         3 * 1024**3)
+        for reserve, extra in ((0, 1), (1024**3, 0), (4 * 1024**3 + 1, 1),
+                               (1024**3, -1), (True, 1)):
             with self.assertRaises(ValueError):
                 admission.proposed_reservation(reserve, extra)
 
-    def test_evaluate_defers_and_records_measured_headroom(self):
-        decision = admission.evaluate(self.registry, self.baseline, self.px,
-                                      1024**3,
-                                      available=lambda _: 30 * 1024**3)
-        self.assertEqual(decision["action"], "defer")
-        self.assertEqual(decision["proposed_reservation_bytes"], 2 * 1024**3)
-        self.assertEqual(decision["free_bytes"], 30 * 1024**3)
-        self.assertIn("workspace reserve", decision["reason"])
-
-    def test_evaluate_admits_with_verified_extra_headroom(self):
-        with patch("assembler_bench.exploratory_space.admit_reserve",
-                   return_value={"free_bytes": 40 * 1024**3,
-                                 "admitted_reservation_bytes": 2 * 1024**3}):
-            decision = admission.evaluate(self.registry, self.baseline, self.px,
-                                          1024**3)
+    def test_evaluate_retries_from_binding_without_capacity_query(self):
+        with patch.object(os, "statvfs", side_effect=OSError("statvfs blocked")):
+            decision = admission.evaluate(self.registry, self.baseline,
+                                          self.px, 1024**3)
         self.assertEqual(decision["action"], "retry")
-        self.assertEqual(decision["free_bytes"], 40 * 1024**3)
+        self.assertEqual(decision["reason"], "binding_verified")
+        self.assertEqual(decision["proposed_reservation_bytes"], 1024**3)
+        self.assertNotIn("free_bytes", decision)
+
+    def test_evaluate_defers_only_on_binding_failure(self):
+        with patch("assembler_bench.exploratory_space.admit_reserve",
+                   side_effect=ValueError("invalid or concurrently active exploration admission")):
+            decision = admission.evaluate(self.registry, self.baseline,
+                                          self.px, 1024**3)
+        self.assertEqual(decision["action"], "defer")
+        self.assertIn("concurrently active", decision["reason"])
 
     def test_deferred_record_appends_changed_evidence(self):
         arm = self.first_arm()
         receipt = sched.record_outcome(self.px, arm, None, "failure",
                                        failure_reason="disk_stop")
         decision = {"schema": admission.ADMISSION_SCHEMA, "action": "defer",
-                    "proposed_reservation_bytes": 2 * 1024**3,
-                    "free_bytes": 30 * 1024**3, "reason": "workspace reserve"}
+                    "proposed_reservation_bytes": 1024**3,
+                    "reason": "binding_unverified"}
         path = admission.record_deferred(self.px, arm, decision, prior=receipt)
         self.assertEqual(path, admission.deferred_path(self.px, arm))
         self.assertEqual(admission.record_deferred(self.px, arm, decision,
                                                    prior=receipt), path)
-        changed = dict(decision, reason="extra_headroom_unverified",
-                       free_bytes=31 * 1024**3)
+        changed = dict(decision, reason="measurement_unavailable")
         admission.record_deferred(self.px, arm, changed, prior=receipt)
         record = json.loads(path.read_bytes())
         self.assertEqual(record["decision"], changed)
         self.assertEqual(record["history"], [decision, changed])
-        # Repeating the latest is idempotent and preserves earlier evidence.
         admission.record_deferred(self.px, arm, changed, prior=receipt)
         record = json.loads(path.read_bytes())
         self.assertEqual(record["history"], [decision, changed])
@@ -157,168 +159,69 @@ class DiskRetryAdmissionTests(unittest.TestCase):
             admission.record_deferred(self.px, arm, decision,
                                       prior=dict(receipt, failure_reason="error"))
 
-    def test_disk_stop_retry_defers_without_second_attempt(self):
-        arm = self.first_arm()
-        calls = []
-        result = self.supervisor(self.disk_failure(calls)).start(armed=True)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(result["deferred"], [sched.receipt_id(arm)])
-        self.assertEqual(result["completed"], [])
-        receipt = sched.verify_receipt(self.px, arm)
-        self.assertEqual(receipt["attempt"], 1)
-        self.assertEqual(receipt["failure_reason"], "disk_stop")
-        path = admission.deferred_path(self.px, arm)
-        self.assertTrue(path.is_file())
-        record = json.loads(path.read_bytes())
-        self.assertEqual(record["schema"], admission.SCHEMA)
-        self.assertEqual(record["decision"]["action"], "defer")
-        self.assertFalse(authz.authorization_path(self.px, arm).exists())
-
-    def test_authorized_extra_attempt_is_not_claimed_when_deferred(self):
-        arm = self.first_arm()
-        sched.record_outcome(self.px, arm, None, "failure",
-                             failure_reason="disk_stop")
-        sched.record_outcome(self.px, arm, None, "failure",
-                             failure_reason="disk_stop")
-        from assembler_bench import px_guard_source as guard_source
-        with patch.object(guard_source, "verify",
-                          return_value={guard_source.RESERVE_SOURCE: "a" * 64}):
-            authz.authorize(self.px, arm)
-            calls = []
-            with patch.object(authz, "claim") as claim:
-                result = self.supervisor(self.disk_failure(calls)).start(
-                    armed=True)
-            claim.assert_not_called()
-        self.assertEqual(calls, [])
-        self.assertEqual(result["completed"], [])
-        self.assertEqual(result["deferred"], [sched.receipt_id(arm)])
-        self.assertFalse(authz.dispatch_path(self.px, arm).exists())
-        self.assertEqual(sched.verify_receipt(self.px, arm)["attempt"], 2)
-
-    def test_retry_proceeds_only_with_extra_verified_headroom(self):
+    def test_disk_stop_retry_has_second_attempt_without_free_space(self):
         arm = self.first_arm()
         calls = []
 
         def runner(case_arm, case, *, reserve_bytes):
-            calls.append(case_arm["alias"])
+            calls.append(reserve_bytes)
             if len(calls) == 1:
                 return {"outcome": "failure", "failure_reason": "disk_stop",
                         "alias": case_arm["alias"], "cohort": case_arm["cohort"],
                         "input_sha256": case_arm["input_sha256"]}
-            return {"outcome": "success", "output_path": self.out,
-                    "alias": case_arm["alias"], "cohort": case_arm["cohort"],
-                    "input_sha256": case_arm["input_sha256"],
-                    "seconds": 1.0, "peak_rss": 1_000_000,
-                    "runner_receipt_sha256": "c" * 64}
+            return self.success_report(case_arm)
 
-        with patch("assembler_bench.exploratory_space.admit_reserve",
-                   return_value={"free_bytes": 40 * 1024**3,
-                                 "admitted_reservation_bytes": 2 * 1024**3}):
+        with patch.object(os, "statvfs", side_effect=OSError("statvfs blocked")):
             result = self.supervisor(runner).start(armed=True)
-        self.assertEqual(len(calls), 2)
         self.assertEqual(result["deferred"], [])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls, [1024**3, 1024**3])
         self.assertEqual(sched.verify_receipt(self.px, arm)["attempt"], 2)
         self.assertFalse(admission.deferred_path(self.px, arm).exists())
+        self.assertFalse(authz.authorization_path(self.px, arm).exists())
 
-    def test_max_base_supervisor_valid_for_non_retry_arms(self):
-        calls = []
-
-        def runner(arm, case, reserve_bytes=None):
-            calls.append(reserve_bytes)
-            return {"outcome": "success", "output_path": self.out,
-                    "alias": arm["alias"], "cohort": arm["cohort"],
-                    "input_sha256": arm["input_sha256"],
-                    "seconds": 1.0, "peak_rss": 1_000_000,
-                    "runner_receipt_sha256": "c" * 64}
-
-        with patch("assembler_bench.exploratory_space.admit_reserve",
-                   return_value={"free_bytes": 40 * 1024**3,
-                                 "admitted_reservation_bytes": 4 * 1024**3}):
-            supv = sup.BackgroundSupervisor(
-                self.registry, self.baseline, self.source, self.px, runner,
-                reserve_bytes=4 * 1024**3,
-                diagnostics=lambda root, arm, case, receipt: None)
-            result = supv.start(armed=True)
-        self.assertEqual(result["deferred"], [])
-        self.assertEqual(calls[0], 4 * 1024**3)
-
-    def test_max_base_disk_stop_retry_defers_without_extra_headroom(self):
+    def test_binding_failure_defers_and_leaves_authorization_unspent(self):
         arm = self.first_arm()
         calls = []
+        admissions = []
 
-        def runner(arm, case, reserve_bytes=None):
-            calls.append(reserve_bytes)
-            return {"outcome": "failure", "failure_reason": "disk_stop",
-                    "alias": arm["alias"], "cohort": arm["cohort"],
-                    "input_sha256": arm["input_sha256"]}
+        def admit_gate(registry, baseline, root, image_store, workspace, proposed):
+            admissions.append(proposed)
+            if len(admissions) > 1:
+                raise ValueError(
+                    "invalid or concurrently active exploration admission")
+            return {"admitted_reservation_bytes": proposed}
 
         with patch("assembler_bench.exploratory_space.admit_reserve",
-                   return_value={"free_bytes": 40 * 1024**3,
-                                 "admitted_reservation_bytes": 4 * 1024**3}):
-            supv = sup.BackgroundSupervisor(
-                self.registry, self.baseline, self.source, self.px, runner,
-                reserve_bytes=4 * 1024**3,
-                diagnostics=lambda root, arm, case, receipt: None)
-            result = supv.start(armed=True)
+                   side_effect=admit_gate), patch.object(authz, "claim") as claim:
+            result = self.supervisor(self.disk_failure(calls)).start(armed=True)
+        claim.assert_not_called()
         self.assertEqual(len(calls), 1)
+        self.assertEqual(result["completed"], [])
         self.assertEqual(result["deferred"], [sched.receipt_id(arm)])
-        record = json.loads(admission.deferred_path(self.px, arm).read_bytes())
-        self.assertEqual(record["decision"]["reason"],
-                         "base_reservation_at_reviewed_max")
+        self.assertFalse(authz.authorization_path(self.px, arm).exists())
+        self.assertEqual(sched.verify_receipt(self.px, arm)["attempt"], 1)
 
-    def test_extra_reserve_passed_to_runner_and_locked_before_claim(self):
+    def test_max_base_retry_proceeds_without_extra_headroom(self):
         calls = []
 
-        def runner(case_arm, case, reserve_bytes=None):
+        def runner(arm, case, *, reserve_bytes):
             calls.append(reserve_bytes)
             if len(calls) == 1:
                 return {"outcome": "failure", "failure_reason": "disk_stop",
-                        "alias": case_arm["alias"], "cohort": case_arm["cohort"],
-                        "input_sha256": case_arm["input_sha256"]}
-            return {"outcome": "success", "output_path": self.out,
-                    "alias": case_arm["alias"], "cohort": case_arm["cohort"],
-                    "input_sha256": case_arm["input_sha256"],
-                    "seconds": 1.0, "peak_rss": 1_000_000,
-                    "runner_receipt_sha256": "c" * 64}
+                        "alias": arm["alias"], "cohort": arm["cohort"],
+                        "input_sha256": arm["input_sha256"]}
+            return self.success_report(arm)
 
-        with patch("assembler_bench.exploratory_space.admit_reserve",
-                   return_value={"free_bytes": 40 * 1024**3,
-                                 "admitted_reservation_bytes": 2 * 1024**3}):
-            result = self.supervisor(runner).start(armed=True)
+        supv = sup.BackgroundSupervisor(
+            self.registry, self.baseline, self.source, self.px, runner,
+            reserve_bytes=4 * 1024**3,
+            diagnostics=lambda root, arm, case, receipt: None)
+        result = supv.start(armed=True)
         self.assertEqual(result["deferred"], [])
-        self.assertEqual(calls, [1024**3, 2 * 1024**3])
+        self.assertEqual(calls, [4 * 1024**3, 4 * 1024**3])
 
-    def test_locked_admission_race_fails_closed_before_claim(self):
-        arm = self.first_arm()
-        sched.record_outcome(self.px, arm, None, "failure",
-                             failure_reason="disk_stop")
-        sched.record_outcome(self.px, arm, None, "failure",
-                             failure_reason="disk_stop")
-        from assembler_bench import px_guard_source as guard_source
-        with patch.object(guard_source, "verify",
-                          return_value={guard_source.RESERVE_SOURCE: "a" * 64}):
-            authz.authorize(self.px, arm)
-            calls = []
-
-            def runner(case_arm, case, reserve_bytes=None):
-                calls.append(reserve_bytes)
-                return {"outcome": "failure", "failure_reason": "disk_stop",
-                        "alias": case_arm["alias"], "cohort": case_arm["cohort"],
-                        "input_sha256": case_arm["input_sha256"]}
-
-            with patch("assembler_bench.exploratory_space.admit_reserve",
-                       return_value={"free_bytes": 40 * 1024**3,
-                                     "admitted_reservation_bytes": 2 * 1024**3}):
-                supv = self.supervisor(runner)
-                with patch.object(supv, "_locked_admit",
-                                  side_effect=ValueError("race: headroom gone")):
-                    with patch.object(authz, "claim") as claim:
-                        with self.assertRaisesRegex(ValueError, "race"):
-                            supv.start(armed=True)
-                        claim.assert_not_called()
-        self.assertEqual(calls, [])
-
-    def test_supervised_runner_passes_extra_reserve(self):
+    def test_supervised_runner_passes_reserve(self):
         from assembler_bench import px_execution as px_exec
         seen = []
 

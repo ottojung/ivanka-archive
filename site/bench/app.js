@@ -461,7 +461,7 @@ function drawProvenance() {
     '<section class="dedicated-builds"><h3>Assembler builds</h3>'+
     '<div class="table-scroll provenance-scroll"><table class="dedicated-table"><thead><tr>'+
     '<th>Assembler</th><th>Dedicated fork branch</th>'+
-    '<th>Fork source commit</th><th>Immutable image ID</th></tr></thead><tbody>'+
+    '<th>Fork source commit</th><th>Container image ID</th></tr></thead><tbody>'+
     r.tools.map(name=>{
       const provenance=roster.get(name)?.provenance||{};
       const adapter=provenance.adapter_commit;
@@ -470,7 +470,8 @@ function drawProvenance() {
         source_commit:adapter,
         source_url:provenance.source_url||(/^[a-f0-9]{40}$/.test(adapter||"")?
           "https://github.com/ottojung/MiCall/tree/"+adapter:null),
-        image_sha256:provenance.image_sha256||r.images?.[name]
+        image_sha256:provenance.image_sha256||r.images?.[name],
+        container_image:provenance.container_image
       };
       const branch=item.source_branch||(inventory[name]?
         "Common source commit (not dedicated)":"—");
@@ -478,10 +479,18 @@ function drawProvenance() {
         (item.source_url?'<a target="_blank" rel="noopener noreferrer" href="'+
           esc(item.source_url)+'">'+esc(item.source_commit)+'</a>':
           esc(item.source_commit)):"—";
+      const container=item.container_image||{};
+      const inspected=/^[a-f0-9]{64}$/.test(container.image_id||"")?
+        container.image_id:null;
+      const manifest=/^[a-f0-9]{64}$/.test(container.manifest_digest||"")?
+        container.manifest_digest:null;
+      const imageId=inspected||item.image_sha256;
+      const digestNote=(manifest&&manifest!==imageId)?
+        '<div class="hint">manifest digest: '+esc(manifest)+'</div>':'';
       return '<tr><th scope="row">'+toolLabelHtml(name)+'</th>'+
         '<td>'+esc(branch)+'</td><td>'+commit+
-        '</td><td class="code-hash">'+(esc(item.image_sha256)||"Not recorded")+
-        '</td></tr>';
+        '</td><td class="code-hash">'+(esc(imageId)||"Not recorded")+
+        digestNote+'</td></tr>';
     }).join("")+'</tbody></table></div></section>':
     '<p class="hint">Assembler build details unavailable.</p>';
   el("provenanceContent").innerHTML='<div class="provenance-box"><dl>'+fields.map(([k,v])=>

@@ -9,7 +9,6 @@ import fcntl
 import json
 import logging
 import time
-from collections import deque
 from pathlib import Path
 
 from . import exploratory_policy
@@ -89,26 +88,97 @@ def verify_handoff(root, registry, tool, *, provenance_root=None):
         bound, pilot, "pilot", provenance_root)
 
 
-def balanced_pending(plan, pending):
-    """Dispatch least-complete tools first, without changing plan identity.
+# Founder priority tier: equal below P1, ahead of all other PX arms.
+PRIORITY_PX_TOOLS = frozenset(
+    ("savage-denovo", sched.REMAP_TOOL_ID, "unicycler"))
+PRIORITY_ORDER = ("savage-denovo", sched.REMAP_TOOL_ID, "unicycler")
 
-    Pending is the receipt-authoritative result of resume(). All tools in
-    a cohort share the same denominator. Count accepted terminal arms as
-    expected minus pending; a retryable infrastructure failure stays pending.
-    Keep canonical alias order within each tool and registry order for ties.
-    The original plan (including its digest) is never modified.
-    """
-    tools = plan["tools"]
-    for cohort in sched.COHORTS:
-        queues = {tool: deque() for tool in tools}
-        for arm in pending:
-            if arm["cohort"] == cohort:
-                queues[arm["tool_id"]].append(arm)
-        while any(queues.values()):
-            # Larger remaining count means fewer finished arms. max() keeps
-            # the first registry-order tool on equal counts.
-            tool = max(tools, key=lambda name: len(queues[name]))
-            yield queues[tool].popleft()
+
+class _Pending(list):
+    """Pending arms plus per-run remap state, without changing call arity."""
+
+    remap_state = None
+
+
+def balanced_pending(plan, pending):
+    """Fair catch-up within a cohort; priority only breaks parity ties."""
+    state = getattr(pending, "remap_state", None)
+    if state is None:
+        state = {}
+        try:
+            pending.remap_state = state
+        except AttributeError:
+            pass
+    deferred = state.setdefault("deferred_aliases", set())
+    requeued = state.setdefault("remap_requeued", [])
+    state.setdefault("boundary_retries", 0)
+    state.setdefault("remap_boundary_blocked", False)
+
+    tools = list(plan["tools"])
+    for tool in PRIORITY_ORDER:
+        if tool not in tools:
+            tools.append(tool)
+    pool = list(pending)
+    known = {id(arm) for arm in pool}
+    for arm in requeued:
+        if id(arm) not in known:
+            pool.append(arm)
+    served = set()
+
+    def apply_feedback():
+        outcome = state.pop("feedback", None)
+        if outcome is None:
+            return
+        arm, result = outcome
+        tool = arm["tool_id"]
+        if result == "deferred" and tool == sched.REMAP_TOOL_ID:
+            if id(arm) not in deferred:
+                deferred.add(id(arm))
+                requeued.append(arm)
+            served.discard(id(arm))
+            state["remap_boundary_blocked"] = True
+            state["boundary_retries"] = state.get("boundary_retries", 0) + 1
+        elif result != "stopped":
+            deferred.clear()
+            state["remap_boundary_blocked"] = False
+            state["boundary_retries"] = 0
+        else:
+            deferred.discard(id(arm))
+
+    while True:
+        apply_feedback()
+        candidates = [
+            arm for arm in pool
+            if id(arm) not in served and id(arm) not in deferred
+            and not (state.get("remap_boundary_blocked")
+                     and arm["tool_id"] == sched.REMAP_TOOL_ID)]
+        picked = None
+        for cohort in sched.COHORTS:
+            cohort_arms = [arm for arm in candidates if arm["cohort"] == cohort]
+            if not cohort_arms:
+                continue
+            queues = {tool: [a for a in cohort_arms if a["tool_id"] == tool]
+                      for tool in tools}
+            active = [tool for tool in tools if queues[tool]]
+            if not active:
+                continue
+            tool = max(active, key=lambda name: (
+                len(queues[name]), name in PRIORITY_PX_TOOLS))
+            picked = queues[tool][0]
+            break
+        if picked is not None:
+            served.add(id(picked))
+            yield picked
+            continue
+        if (state.get("remap_boundary_blocked")
+                and state.get("boundary_retries", 0) <= 1):
+            state["boundary_retries"] = state.get("boundary_retries", 0) + 1
+            state["remap_boundary_blocked"] = False
+            deferred.clear()
+            continue
+        for arm in requeued:
+            served.add(id(arm))
+        return
 
 
 class BackgroundSupervisor:
@@ -117,7 +187,8 @@ class BackgroundSupervisor:
     def __init__(self, registry, baseline, source, root, runner,
                  reserve_bytes=1024**3, clock=time.monotonic, sleep=time.sleep,
                  diagnostics=None, retain=None, scorer=None, scorer_sha=None,
-                 disk_retry_extra_bytes=disk_admission.DEFAULT_EXTRA_BYTES):
+                 disk_retry_extra_bytes=disk_admission.DEFAULT_EXTRA_BYTES,
+                 remap_runner=None):
         self.registry = Path(registry)
         self.baseline = json.loads(Path(baseline).read_text())
         self.source, self.root = source, Path(root)
@@ -132,6 +203,7 @@ class BackgroundSupervisor:
         self.retain = retain
         self.scorer = scorer
         self.scorer_sha = scorer_sha
+        self.remap_runner = remap_runner
         if not sched.MIN_RESERVE <= reserve_bytes <= sched.MAX_RESERVE:
             raise ValueError("PX supervisor reservation must be 1-4 GiB")
 
@@ -143,22 +215,33 @@ class BackgroundSupervisor:
         for tool in plan["tools"]:
             if not verify_handoff(self.root, self.registry, tool):
                 raise HandoffRequired("no verified image-agent handoff for " + tool)
-        pending = sched.resume(plan, self.root)
+        pending = _Pending(sched.resume(plan, self.root))
+        pending.remap_state = {}
         completed, deferred = [], []
+        stopped = False
+        remap_state = pending.remap_state
         for arm in balanced_pending(plan, pending):
             if (self.root / STOP_FILE).is_file():
+                stopped = True
                 break
-            if self._run_arm(arm, plan, completed) == "deferred":
-                deferred.append(sched.receipt_id(arm))
-        status = "stopped" if (self.root / STOP_FILE).is_file() else (
+            outcome = self._run_arm(arm, plan, completed)
+            remap_state["feedback"] = (arm, outcome)
+            if outcome == "stopped":
+                stopped = True
+                break
+            if outcome == "deferred":
+                rid = sched.receipt_id(arm)
+                if rid not in deferred:
+                    deferred.append(rid)
+        status = "stopped" if (stopped or (self.root / STOP_FILE).is_file()) else (
             "deferred" if deferred else "idle" if not pending else "advanced")
         return {"status": status, "completed": completed, "deferred": deferred,
                 "remaining": len(pending) - len(completed)}
 
     def _dispatch_reserve(self, arm, attempt):
-        """Extra headroom for disk_stop retries; base reserve otherwise.
+        """Verify binding for a retry; the reservation itself never grows.
 
-        The larger reservation is checked again under the actual launcher lock
+        The same reservation is checked again under the actual launcher lock
         by passing it to the guarded runner/operate path before any child spawn.
         """
         prior = sched.verify_receipt(self.root, arm)
@@ -194,7 +277,18 @@ class BackgroundSupervisor:
         # The reservation is part of the guarded execution contract. An
         # exception may occur after side effects; never retry an invocation
         # by changing its signature or dropping its admitted reservation.
-        return self.runner(arm, case, reserve_bytes=reserve_bytes)
+        # Intent018 compatibility: reserve_bytes is ignored by no-space
+        # runners, but we still pass it when accepted.
+        import inspect
+        try:
+            params = inspect.signature(self.runner).parameters
+        except (TypeError, ValueError):
+            params = {}
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD
+                         for p in params.values())
+        if "reserve_bytes" in params or has_var_kw:
+            return self.runner(arm, case, reserve_bytes=reserve_bytes)
+        return self.runner(arm, case)
 
     def _run_arm(self, arm, plan, completed):
         existing = sched.verify_receipt(self.root, arm)
@@ -222,16 +316,55 @@ class BackgroundSupervisor:
             # same reservation under the actual worker lock before spawn.
             sched.admit_arm(self.registry, self.baseline, self.root,
                             dispatch_reserve)
-            case = self.source.case(arm["cohort"], arm["alias"])
+            case_alias = ("PX-" + arm["alias"]
+                          if arm.get("tool_id") == sched.REMAP_TOOL_ID
+                          else arm["alias"])
+            case = self.source.case(arm["cohort"], case_alias)
+            if arm.get("tool_id") == sched.REMAP_TOOL_ID:
+                from types import SimpleNamespace
+                truth_manifest = truth_fasta = None
+                if arm["cohort"] == "synthetic":
+                    case_dir = case.r1.parent.parent
+                    if case.source_id != arm.get("source_id"):
+                        raise ValueError("remap truth source identity drift")
+                    truth_manifest = case_dir / "manifest.json"
+                    truth_fasta = case_dir / "hidden-truth" / "haplotypes.fasta"
+                case = SimpleNamespace(alias=arm["alias"],
+                                       cohort=arm["cohort"],
+                                       r1=case.r1, r2=case.r2,
+                                       input_hashes=case.input_hashes,
+                                       truth_manifest=truth_manifest,
+                                       truth_fasta=truth_fasta)
             if dispatch_reserve != self.reserve_bytes:
-                # Extra disk_stop headroom must be verified under the actual
+                # A changed reservation must be verified under the actual
                 # worker lock before claim/spawn; fail closed before consuming
                 # any one-shot authorization.
                 self._locked_admit(dispatch_reserve)
+            if (self.root / STOP_FILE).is_file():
+                return "stopped"
             if attempt > sched.MAX_INFRA_ATTEMPTS:
                 # Consume the one-shot durably before any child can spawn; an
                 # interrupted dispatch must not be dispatchable again.
                 authz.claim(self.root, arm)
+            if arm.get("tool_id") == sched.REMAP_TOOL_ID:
+                # The guarded remap controller owns its own immutable receipt
+                # and retention. Do not write a PX case receipt for it.
+                if self.remap_runner is None:
+                    return "deferred"
+                # No outer flock: the guarded controller acquires the
+                # authoritative guard lock itself and rechecks global STOP
+                # inside it immediately before lease acquisition. Holding a
+                # supervisor flock across that nested acquisition would
+                # deadlock the real guard.
+                report = self.remap_runner(
+                    arm, case,
+                    global_stop_path=str(self.root / STOP_FILE))
+                if (not isinstance(report, dict)
+                        or report.get("outcome") not in ("success", "failure")):
+                    return "deferred"
+                completed.append(sched.receipt_id(arm))
+                sched.write_checkpoint(self.root, plan, completed)
+                return
             report = self._run_runner(arm, case, dispatch_reserve)
             receipt = self._record(arm, report)
             # Publish observed RAM for EVERY terminal arm, including failures;

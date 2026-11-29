@@ -8,7 +8,6 @@ and no successful receipt without real group and owner-scoped storage proof.
 import fcntl
 import hashlib
 import json
-import math
 import os
 import shutil
 import stat
@@ -20,7 +19,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import (build, disk, heartbeat, lease, orphans, p1_harness, proc,
+from . import (build, heartbeat, lease, orphans, p1_harness, proc,
                store, watchdog, watchdog_contract)
 from .errors import GuardExceeded
 
@@ -34,7 +33,6 @@ CONTAINERFILE = "FROM {base}\nCOPY ivanka /usr/local/bin/ivanka\n"
 MAX_ARTIFACT = 256 * 1024 * 1024
 # Binding to the one shared PX root also binds to its shared worker lock.
 PX_ROOT = "/workspace/ivanka-exploratory-ten-20261121"
-MIN_FREE_BYTES = 34_359_738_368
 INTERVAL = 0.5
 
 
@@ -42,17 +40,6 @@ def require_px_root(root):
     """Only the shared PX project root may host a bounded overlay build."""
     if Path(root).resolve() != Path(PX_ROOT).resolve():
         raise GuardExceeded("wrong_project_root")
-
-
-def check_disk_floor(root, reserve_bytes, usage=None):
-    """Hard 32 GiB free floor plus the per-job reservation, in one reading."""
-    space = (usage or (lambda path: shutil.disk_usage(str(path))))(str(root))
-    free = getattr(space, "free", None)
-    if (not isinstance(free, (int, float)) or not math.isfinite(free)
-            or free - reserve_bytes < MIN_FREE_BYTES):
-        raise GuardExceeded("reserve_shortfall")
-    disk.check_reserve(root, reserve_bytes, usage=lambda _path: space)
-    return free
 
 
 def check_stop(root, owner):
@@ -395,7 +382,6 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
         lease.require_clear(root, pinned, watchdog_path=alive,
                             graphroot=graphroot, snapshot=take, wall=now,
                             command=command)
-        check_disk_floor(root, reserve_bytes, usage)
         ident = "copy-" + validated["plan_sha256"][:16]
         check_stop(root, ident)
         baseline = orphans.capture_baseline(pinned, graphroot,
@@ -466,7 +452,6 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
             while handle.poll() is None:
                 if now() >= deadline or mono() >= deadline_mono:
                     raise GuardExceeded("wall_limit")
-                check_disk_floor(root, reserve_bytes, usage)
                 emitter.refresh()
                 nap(INTERVAL)
                 table = take()

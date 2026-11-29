@@ -11,7 +11,8 @@ def main():
     p.add_argument("--baseline", type=Path, required=True)
     p.add_argument("--tool", required=True)
     p.add_argument("--mode", choices=("build", "pilot"), required=True)
-    p.add_argument("--reserve-bytes", type=int, required=True)
+    # Founder Intent 018: legacy arg accepted, ignored, non-gating.
+    p.add_argument("--reserve-bytes", type=int, default=0)
     p.add_argument("argv", nargs=argparse.REMAINDER)
     a = p.parse_args()
     if not a.argv or a.argv[0] != "--":

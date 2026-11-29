@@ -34,6 +34,12 @@ from .px_ram_semantics import (
     COMPARABLE_SCOPE, METHOD_KEY, SCOPE_KEY, UNAVAILABLE_KEY, VERSION_KEY,
 )
 
+# The only string diagnostics accepted by the display boundary are the
+# pinned sampling-method annotations; arbitrary strings are not measurements.
+_TEXT_ANNOTATIONS = frozenset((METHOD_KEY, VERSION_KEY, SCOPE_KEY,
+                               "unavailable_reason",
+                               "peak_ram_unavailable_reason"))
+
 TOOL_ID = "micall-remap"
 LABEL = "MiCall remap (reference-based)"
 METHOD_KIND = "reference-based"
@@ -48,9 +54,9 @@ SOURCE_COMMIT = "8458f9e5d34c39a6694b1fb6a40e055d7ce89553"
 SOURCE_TREE = "4174e1cd850352788f7de5fe6cd66f12fbe27a70"
 SAMPLE_PY_SHA256 = "8c4e4f130dd0eede5df0adba1c6842afd6ff6731ab64af4188a0b6cb91baf82c"
 PROJECTS_JSON_SHA256 = "f5a5cfeb99c1b8f5b497cd7f416846b49141640de2a6b4b12293a3307c1790cd"
-IMAGE_ID = "da795bbdbfbdd3c735c59d0ee008dae1781c68268b24298235e6b2cfe50a23ad"
+IMAGE_ID = "e48989b92e8e2bc9574f98437f567c5704575f56d9efe1d9b0211eedd9c53c0d"
 IMAGE_DIGEST = (
-    "sha256:52e6bed1b52e2cb4c21cdde850b86e82caa96f05b82271978e9cae34305d5eff")
+    "sha256:d161883f540f2aa188efac5107fb2797cd351e0268e6c5fb4144de81f1115dda")
 PANEL_SHA256 = "018f6ab2e28a6abbbc2ba9dbaa522a42c8c45531276530a8956489f8e21cc4a8"
 FROZEN_MANIFEST_SHA256 = (
     "9db6e1b569b17aed8b7e96abea495b09374e609478834371e2943b16df36884f")
@@ -179,6 +185,7 @@ def plan_case(case: Case, manifest: str, *, stamp: str, token: str) -> dict:
         sha256s=(case.r1_sha256, case.r2_sha256))
     argv = launcher.build_command(
         image=IMAGE_DIGEST,
+        launch_image=IMAGE_ID,
         reads_dir=Path(case.reads_dir),
         attempt_dir=Path(case.attempt_dir),
         timer=Path(case.timer),
@@ -240,17 +247,13 @@ def plan_case(case: Case, manifest: str, *, stamp: str, token: str) -> dict:
     return plan
 
 
-def capacity_decision(free_bytes: int) -> dict:
-    """Typed capacity gate; capacity alone never authorizes a live run."""
-    if type(free_bytes) is not int or free_bytes < 0:
-        raise ValueError("free bytes must be a non-negative integer")
-    admitted = free_bytes >= RESERVE_BYTES
+def capacity_decision(free_bytes=None) -> dict:
+    """Founder Intent018: available-space capacity is not an admission gate."""
+    del free_bytes
     return {
         "schema": CAPACITY_SCHEMA,
-        "free_bytes": free_bytes,
-        "reserved_bytes": RESERVE_BYTES,
-        "deficit_bytes": 0 if admitted else RESERVE_BYTES - free_bytes,
-        "capacity_admitted": admitted,
+        "gate": "removed_intent_018",
+        "capacity_admitted": True,
         "requires_independent_review": True,
         "requires_exclusive_shared_slot": True,
         "executed": False,
@@ -439,7 +442,15 @@ def build_rows(receipts, *, run_id: str, cohort: str) -> dict:
             "read_sha256": dict(receipt["inputs"]["read_sha256"]),
             "paired_input_sha256": receipt["inputs"]["paired_input_sha256"],
             "receipt_sha256": receipt["receipt_sha256"],
-            "diagnostics": dict(receipt["diagnostics"]),
+            # Structured execution evidence (e.g. log_observation) belongs in
+            # the receipt, not in comparable metric rows: the display boundary
+            # accepts numeric metrics and text annotations only.
+            "diagnostics": {
+                key: value for key, value in receipt["diagnostics"].items()
+                if value is None
+                or isinstance(value, (int, float)) and not isinstance(value, bool)
+                or key in _TEXT_ANNOTATIONS and isinstance(value, str)},
+
             "unavailable": list(receipt["unavailable"]),
             "unstitched_contigs": "not-applicable",
             "failure_reason": receipt["failure_reason"],

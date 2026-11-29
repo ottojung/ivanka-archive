@@ -12,8 +12,8 @@ STOP="$PX_ROOT/STOP"
 exec 9>"$LOCK"
 while :; do
     if [ -f "$STOP" ]; then
-        echo "PX STOP present; supervisor idle for 60s" >&2
-        sleep 60
+        echo "PX STOP present; waiting for worker handoff" >&2
+        sleep 2
         continue
     fi
     if flock -n 9; then
@@ -27,9 +27,9 @@ while :; do
                 --registry "$PX_REGISTRY" --root "$PX_ROOT" \
                 --supervise --armed
         fi
-        echo "PX images, handoffs, or disk admission not ready; deferring 60s" >&2
+        echo "PX images, handoffs, or admission not ready; retrying in 5s" >&2
     else
-        echo "PX exclusive worker still held; deferring 60s" >&2
+        echo "PX exclusive worker still held; retrying in 5s" >&2
     fi
-    sleep 60
+    sleep 5
 done

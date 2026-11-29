@@ -23,7 +23,6 @@ import hashlib
 import json
 import math
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -31,7 +30,7 @@ import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from fail_closed_guard import (disk, errors as guard_errors, heartbeat, p1_harness,
+from fail_closed_guard import (errors as guard_errors, heartbeat, p1_harness,
                                proc, stop, watchdog_contract)
 
 from . import remap_guarded_exec as gexec
@@ -130,19 +129,9 @@ class LiveProbes:
     """
 
     def disk_free(self, path, *, reserve_bytes=None) -> int | None:
-        """Free bytes via the same fail-closed guard check used at execution."""
-        try:
-            return int(disk.check_reserve(
-                path, reserve_bytes or runner.RESERVE_BYTES,
-                usage=lambda target: _Usage(shutil.disk_usage(str(target)).free)))
-        except guard_errors.GuardExceeded:
-            # Report the real (short) free bytes so the blocker is measurable.
-            try:
-                return int(shutil.disk_usage(str(path)).free)
-            except OSError:
-                return None
-        except OSError:
-            return None
+        """Founder Intent018: no available-space query; capacity gate removed."""
+        del path, reserve_bytes
+        return None
 
     def lock_free(self, path) -> bool:
         target = Path(path)
@@ -186,18 +175,40 @@ class LiveProbes:
             return {"ready": False, "reason": "watchdog_unavailable",
                     "detail": type(exc).__name__}
 
+    @staticmethod
+    def _normalize_image_id(value):
+        """Normalize a podman image ID to a 64-hex digest.
+
+        Podman may emit IDs as 64-hex or as sha256:<64-hex> with --no-trunc.
+        Truncated IDs are rejected to prevent false identity matches.
+        """
+        text = str(value).strip()
+        if text.startswith("sha256:"):
+            text = text[len("sha256:"):]
+        if len(text) != 64:
+            return None
+        try:
+            int(text, 16)
+        except ValueError:
+            return None
+        return text.lower()
+
     def image(self, image_id, image_digest, storage_conf) -> dict:
         try:
             graphroot, runroot = _storage_paths(storage_conf)
         except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
             return {"present": False, "reason": "storage_conf_unreadable",
                     "detail": type(exc).__name__}
+        expected_id = self._normalize_image_id(image_id)
+        expected_digest = str(image_digest).strip()
+        if expected_id is None or not expected_digest.startswith("sha256:"):
+            return {"present": False, "reason": "image_identity_invalid"}
         env = dict(os.environ)
         env["CONTAINERS_STORAGE_CONF"] = str(storage_conf)
         command = [
             "podman", "--root", graphroot, "--runroot", runroot,
             "--storage-driver", "overlay", "images", "--digests",
-            "--format", "{{.ID}} {{.Digest}}",
+            "--no-trunc", "--format", "{{.ID}} {{.Digest}}",
         ]
         try:
             result = subprocess.run(
@@ -208,8 +219,15 @@ class LiveProbes:
             return {"present": False, "reason": "image_inspection_failed"}
         for line in result.stdout.splitlines():
             parts = line.split()
-            if len(parts) >= 2 and parts[0].startswith(image_id) and parts[1] == image_digest:
-                return {"present": True, "digest": image_digest}
+            if len(parts) < 2:
+                continue
+            observed_id = self._normalize_image_id(parts[0])
+            observed_digest = parts[1].strip()
+            if observed_id is None:
+                continue
+            if observed_id == expected_id and observed_digest == expected_digest:
+                return {"present": True, "digest": expected_digest,
+                        "image_id": expected_id}
         return {"present": False, "reason": "image_missing_or_digest_drift"}
 
     def environment(self, storage_conf) -> dict:
@@ -233,13 +251,6 @@ class LiveProbes:
         except (OSError, subprocess.SubprocessError):
             return None
         return result.stdout.strip() if result.returncode == 0 else None
-
-
-class _Usage:
-    """Minimal freeBytes object for the read-only statvfs probe."""
-
-    def __init__(self, free):
-        self.free = free
 
 
 def build_readiness_report(*, alias, reads_dir, attempt_dir, cidfile, stamp,
@@ -269,18 +280,10 @@ def build_readiness_report(*, alias, reads_dir, attempt_dir, cidfile, stamp,
         "admitted": False,
     }
 
-    # 0) Capacity is reported even if inputs are unavailable, so an operator
-    #    always sees the hard no-run blocker with a measurable deficit.
-    free = probes.disk_free(config.guard_root, reserve_bytes=config.reserve_bytes)
-    if free is None or free < 0:
-        blockers.append("capacity_unreadable")
-        free = 0
-    elif int(free) < config.reserve_bytes:
-        blockers.append("reserve")
+    # 0) Founder Intent018: available-space capacity is no longer a gate.
     report["capacity"] = {
-        "free_bytes": int(free),
-        "reserved_bytes": config.reserve_bytes,
-        "deficit_bytes": max(0, config.reserve_bytes - int(free)),
+        "gate": "removed_intent_018",
+        "capacity_admitted": True,
     }
 
     # 1) Trust root: the independently attested private manifest (SHA pinned).
@@ -345,7 +348,7 @@ def build_readiness_report(*, alias, reads_dir, attempt_dir, cidfile, stamp,
                          config.storage_conf)
     report["image"] = image
     preflight = ctl.preflight(
-        plan, free_bytes=int(free),
+        plan, free_bytes=None,  # Intent018: no available-space probe
         exclusive_slot=bool(probes.lock_free(config.lock_path)),
         image_present=bool(image.get("present")), image_rebuilt=False)
     report["preflight"] = preflight
@@ -435,9 +438,43 @@ def _load_authorization(path, *, operator, alias, run_id, token, graphroot,
 
 def _watchdog_checker(path, *, config, graphroot, snapshot=None,
                       clock=None):
-    """Build a fresh, identity-bound checker for the shared harness contract."""
+    """Validate the operator checker ONCE, then verify live ALIVE every sample.
+
+    The operator record is a one-shot admission gate: it must be fresh and
+    identity-bound when the case starts. Re-reading it on every watcher sample
+    would age out a normal >30 s case even while the independent watchdog
+    remains genuinely alive. After the first call this adapter therefore
+    re-verifies the real ALIVE record (freshness, graphroot, live PID identity)
+    on every sample and never synthesizes its own heartbeat.
+    """
+    wall = clock or time.time
+    observe = snapshot or proc.snapshot
+    initial = {"pending": True, "identity": None}
+
+    def live_check():
+        try:
+            bound = watchdog_contract.require_watchdog_readiness(
+                config.watchdog_path, graphroot=graphroot,
+                snapshot=observe, wall=wall)
+        except guard_errors.GuardExceeded as exc:
+            raise ValueError("watchdog_checker_alive_" + exc.reason) from exc
+        authorized = initial["identity"]
+        if (authorized is not None
+                and (bound["starttime"], bound["pid_ns"]) != authorized):
+            raise ValueError("watchdog_checker_identity_drift")
+        alive = json.loads(Path(config.watchdog_path).read_text())
+        observed = observe().get(alive.get("pid"))
+        if (observed is None
+                or (observed.get("starttime"), observed.get("pid_ns"))
+                != (bound["starttime"], bound["pid_ns"])):
+            raise ValueError("watchdog_checker_live_mismatch")
+        return {"schema": WATCHDOG_CHECKER_SCHEMA, "ready": True,
+                "identity_bound": True, "pid_ns": bound["pid_ns"],
+                "starttime": bound["starttime"], "at_utc": wall()}
 
     def checker():
+        if not initial["pending"]:
+            return live_check()
         record = json.loads(Path(path).read_text())
         if (not isinstance(record, dict)
                 or record.get("schema") != WATCHDOG_CHECKER_SCHEMA
@@ -449,27 +486,15 @@ def _watchdog_checker(path, *, config, graphroot, snapshot=None,
                 or type(pid_ns) is not int or pid_ns <= 0):
             raise ValueError("watchdog_checker_identity")
         at = record.get("at_utc")
-        age = (clock or time.time)() - at if type(at) in (int, float) \
+        age = wall() - at if type(at) in (int, float) \
             and not isinstance(at, bool) else -1
         if not 0 <= age <= heartbeat.ALIVE_MAX_AGE:
             raise ValueError("watchdog_checker_stale")
-        # The injected checker is only an adapter: the real ALIVE record must
-        # still satisfy the shared contract's freshness, namespace and live
-        # identity checks before a spawn may be admitted.
-        try:
-            bound = watchdog_contract.require_watchdog_readiness(
-                config.watchdog_path, graphroot=graphroot,
-                snapshot=snapshot or proc.snapshot, wall=clock or time.time)
-        except guard_errors.GuardExceeded as exc:
-            raise ValueError("watchdog_checker_alive_" + exc.reason) from exc
-        if (bound["starttime"], bound["pid_ns"]) != (starttime, pid_ns):
+        fresh = live_check()
+        if (fresh["starttime"], fresh["pid_ns"]) != (starttime, pid_ns):
             raise ValueError("watchdog_checker_alive_mismatch")
-        alive = json.loads(Path(config.watchdog_path).read_text())
-        observed = (snapshot or proc.snapshot)().get(alive.get("pid"))
-        if (observed is None
-                or (observed.get("starttime"), observed.get("pid_ns"))
-                != (starttime, pid_ns)):
-            raise ValueError("watchdog_checker_live_mismatch")
+        initial["identity"] = (starttime, pid_ns)
+        initial["pending"] = False
         return {"schema": WATCHDOG_CHECKER_SCHEMA, "ready": True,
                 "identity_bound": True, "pid_ns": pid_ns,
                 "starttime": starttime, "at_utc": at}
@@ -477,10 +502,56 @@ def _watchdog_checker(path, *, config, graphroot, snapshot=None,
     return checker
 
 
+TIMER_SOURCE_SHA256 = (
+    "c5baab15b8c54f27b5cfbaf459f8647707e1e9618577b803ee3440e3e661eb4e")
+
+
+def _ensure_timer_script(attempt_dir) -> Path:
+    """Place the hash-pinned timer at the exact mount source, fail-closed.
+
+    The frozen plan mounts ``<attempt_dir>/timer.json`` at
+    ``/ivanka-timer.py``; Podman refuses a missing bind source before any
+    arm can start. A fresh attempt-local file is created exclusively; if one
+    already exists it must be a regular file with exactly the pinned bytes.
+    Symlinks, directories and drifted content are never silently replaced.
+    """
+    source = (Path(__file__).resolve().parents[2] / "benchmarks"
+              / "inside_container_timing.py")
+    try:
+        payload = source.read_bytes()
+    except OSError as exc:
+        raise ValueError("pinned timer script unavailable: " +
+                         type(exc).__name__) from exc
+    if hashlib.sha256(payload).hexdigest() != TIMER_SOURCE_SHA256:
+        raise ValueError("timer_source_digest_drift")
+    target = Path(attempt_dir) / "timer.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        if target.is_symlink() or not target.is_file():
+            raise ValueError("timer_target_not_regular")
+        try:
+            existing = target.read_bytes()
+        except OSError as exc:
+            raise ValueError("timer_target_unreadable: " +
+                             type(exc).__name__) from exc
+        if existing != payload:
+            raise ValueError("timer_target_bytes_drift")
+        return target
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return target
+
+
 def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
                    operator, authorization_file, watchdog_checker_file,
                    panel_path, config=None, probes=None, snapshot=None,
-                   clock=None, execute=None) -> dict:
+                   clock=None, execute=None, truth_manifest=None,
+                   truth_fasta=None, expected_truth_sha256=None,
+                   global_stop_path=None) -> dict:
     """Authorized single-case execution via the unchanged merged controller."""
     config = config or ReadinessConfig()
     readiness = build_readiness_report(
@@ -501,8 +572,12 @@ def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
         return out
 
     graphroot, runroot = _storage_paths(config.storage_conf)
-    if not str(alias).startswith("R"):
-        blockers.append("only_physical_execute_supported")
+    alias_prefix = str(alias)[:1]
+    if alias_prefix not in ("R", "H"):
+        blockers.append("unsupported_remap_alias")
+    if alias_prefix == "H" and not (
+            truth_manifest and truth_fasta and expected_truth_sha256):
+        blockers.append("synthetic_truth_pins_required")
     if digest_file(panel_path) != runner.PANEL_SHA256:
         blockers.append("panel_digest_drift")
     if readiness["shared_guard"].get("stop", {}).get("owner") != str(operator):
@@ -527,6 +602,7 @@ def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
         out["blockers"] = blockers
         return out
 
+    _ensure_timer_script(attempt_dir)
     inputs = readiness["inputs"]
     case = runner.Case(
         alias=str(alias), cohort=inputs["cohort"],
@@ -539,12 +615,16 @@ def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
         r1_name=inputs["read_basenames"][0],
         r2_name=inputs["read_basenames"][1])
     pilot = ctl.PilotCase(
-        case=case, panel_path=str(panel_path), panel_sha256=runner.PANEL_SHA256)
+        case=case, panel_path=str(panel_path), panel_sha256=runner.PANEL_SHA256,
+        truth_manifest=str(truth_manifest) if truth_manifest else None,
+        truth_fasta=str(truth_fasta) if truth_fasta else None,
+        expected_truth_sha256=expected_truth_sha256)
     receipt = (execute or ctl.execute_case)(
         pilot, plan=readiness["plan"],
         preflight_result=readiness["preflight"],
         output_dir=Path(attempt_dir), attempt_dir=Path(attempt_dir),
         operator_owner=str(operator), stop_path=config.stop_path,
+        global_stop_path=global_stop_path,
         watchdog_ready=checker, guard_root=config.guard_root)
     out["executed"] = True
     out["execution_authorized"] = True
