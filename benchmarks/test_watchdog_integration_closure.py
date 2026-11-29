@@ -306,8 +306,8 @@ class P1HarnessReviewClosure(P1HarnessLifecycleTests):
             outcome = self._run()
         self.assertEqual(outcome["status"], "completed")
         self.assertTrue(callable(captured["heartbeat"]))
-        self.assertGreaterEqual(captured["reserve"],
-                                p1_harness.DEFAULT_RESERVE_BYTES)
+        # Founder Intent 018: legacy reserve is ignored, never a gate.
+        self.assertIsNone(captured["reserve"])
         ident = self._lease_id()
         record = watchdog.read_heartbeat(
             heartbeat.path(self.root, ident), worker=ident)

@@ -263,7 +263,8 @@ class CopyOverlayTests(unittest.TestCase):
             (self.root / name).unlink(missing_ok=True)
 
     def run_build(self, *, table=None, handle=None, usage=None, wall=None,
-                  rss_limit=None, start_owned=True, spawn_hook=None):
+                  rss_limit=None, start_owned=True, spawn_hook=None,
+                  sleep=None, snapshot=None, stop=...):
         table = table or self.table()
         self.permission = []
 
@@ -280,15 +281,97 @@ class CopyOverlayTests(unittest.TestCase):
         return copy_overlay.run(
             self.root, self.plan, expected_base=FROZEN,
             expected_commit=COMMIT, graphroot=GRAPHROOT, env=self.env,
-            reserve_bytes=1024, snapshot=lambda: table, command=self.command,
+            reserve_bytes=1024, command=self.command,
             usage=usage or (lambda path: Free(100 * 1024**3)),
-            spawn=spawn, stop=self.stop_group,
+            spawn=spawn, stop=self.stop_group if stop is ... else stop,
             wall=wall or time.time, monotonic=lambda: 0.0,
-            sleep=lambda _: None, rss_limit=rss_limit or watchdog.RSS_LIMIT,
+            sleep=sleep or (lambda _: None),
+            snapshot=snapshot or (lambda: table),
+            rss_limit=rss_limit or watchdog.RSS_LIMIT,
             permission=self.write_permission)
 
     def evidence(self):
         return watchdog.read_evidence(self.root)
+
+    def test_completion_between_poll_and_sample_uses_real_exit_status(self):
+        """A build that exits during the sleep is a terminal state, not a sample."""
+        self.ping()
+        live = self.table()
+        after_exit = self.table()
+        after_exit[4244].update(rss=None, state="Z", exit_proven=True)
+        holder = {"table": live}
+
+        class CompletingHandle(Handle):
+            def __init__(self):
+                super().__init__(PID)
+                self.done = False
+
+            def poll(self):
+                return 0 if self.done else None
+
+        handle = CompletingHandle()
+
+        def nap(_seconds):
+            handle.done = True
+            holder["table"] = after_exit
+
+        with patch.object(watchdog, "verify_group_bound",
+                          wraps=watchdog.verify_group_bound) as verified:
+            result = self.run_build(
+                table=live, handle=handle, sleep=nap,
+                snapshot=lambda: holder["table"])
+        # Only the pre-execution bind was sampled; the post-exit tree was not.
+        self.assertEqual(verified.call_count, 1)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIsNone(result.get("reason"))
+        self.assertGreater(result["peak_rss"], 0)
+
+    def test_natural_exit_needs_full_absence_proof_and_no_signal(self):
+        self.ping()
+        live = self.table()
+        holder = {"table": live}
+
+        class CompletingHandle(Handle):
+            def __init__(self):
+                super().__init__(PID)
+                self.done = False
+
+            def poll(self):
+                return 0 if self.done else None
+
+        handle = CompletingHandle()
+
+        def nap(_seconds):
+            handle.done = True
+            # Full trustworthy snapshot: exact bound group is gone, no
+            # structural gap and no fabricated RSS observation.
+            holder["table"] = {}
+
+        with patch("os.killpg", side_effect=AssertionError("signal on absent group")):
+            result = self.run_build(
+                table=live, handle=handle, sleep=nap,
+                snapshot=lambda: holder["table"], stop=None)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["teardown"]["method"],
+                         "natural_exit_absence_proven")
+
+    def test_live_unreadable_child_after_sleep_still_fails_closed(self):
+        self.ping()
+        live = self.table()
+        unreadable = self.table()
+        unreadable[4244].update(rss=None, state="S", exit_proven=False)
+        holder = {"table": live}
+
+        def nap(_seconds):
+            holder["table"] = unreadable
+
+        with self.assertRaises(GuardExceeded) as caught:
+            self.run_build(
+                table=live, handle=Handle(PID, results=[None]), sleep=nap,
+                snapshot=lambda: holder["table"])
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
 
     def test_real_shared_lock_is_held(self):
         from fail_closed_guard.copy_overlay import shared_lock

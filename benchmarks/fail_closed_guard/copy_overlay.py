@@ -284,13 +284,15 @@ def _owned(bound):
 
 
 def _teardown(bound, *, pinned, graphroot, snapshot, sleep, monotonic,
-              command, baseline, stop=None, cleanup=None):
+              command, baseline, stop=None, cleanup=None, natural_exit=False):
     verify, absent = watchdog.group_callbacks(bound)
     pgid = bound["pgid"]
+    quiesced = lambda _pgid, table: watchdog.group_quiesced(bound, table)
     terminate = stop if stop is not None else (
-        lambda value: build.stop_group_by_id(value, snapshot=snapshot,
-                                              sleep=sleep, clock=monotonic,
-                                              verify=verify, absent=absent))
+        lambda value: build.stop_group_by_id(
+            value, snapshot=snapshot, sleep=sleep, clock=monotonic,
+            verify=verify, absent=absent, quiesced=quiesced,
+            natural_exit=natural_exit))
     reclaim = cleanup if cleanup is not None else (
         lambda: orphans.reclaim_owned(
             pinned, graphroot, baseline,
@@ -449,11 +451,20 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
             (permission or os.write)(write_fd, b"G")
             os.close(write_fd)
             write_fd = None
-            while handle.poll() is None:
+            while True:
+                # Poll immediately before every sample. A short COPY-only
+                # build can finish during the sleep; measuring the resulting
+                # zombie tree is neither a live measurement nor a failure.
+                if handle.poll() is not None:
+                    break
                 if now() >= deadline or mono() >= deadline_mono:
                     raise GuardExceeded("wall_limit")
                 emitter.refresh()
                 nap(INTERVAL)
+                # Re-check the real terminal status after the sleep, before
+                # any /proc sample or group verification.
+                if handle.poll() is not None:
+                    break
                 table = take()
                 bound = watchdog.bound_from_lease(root, ident, pinned)
                 observed = watchdog.verify_group_bound(bound, table)
@@ -463,6 +474,8 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
                     raise GuardExceeded("observed_rss_limit")
             if now() >= deadline or mono() >= deadline_mono:
                 raise GuardExceeded("wall_limit")
+            # The launcher's own wait status is the only completion evidence.
+            exit_code = handle.poll()
             image = verify_image_receipt(validated, job_env, command)
             if now() >= deadline or mono() >= deadline_mono:
                 raise GuardExceeded("wall_limit")
@@ -470,8 +483,8 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
             proof = _teardown(
                 bound, pinned=pinned, graphroot=graphroot, snapshot=take,
                 sleep=nap, monotonic=mono, command=command, baseline=baseline,
-                stop=stop, cleanup=cleanup)
-            exit_code = handle.poll()
+                stop=stop, cleanup=cleanup,
+                natural_exit=exit_code is not None)
             expired = now() >= deadline or mono() >= deadline_mono
             if expired:
                 # The budget ended during inspect/teardown: keep the proof but
@@ -503,7 +516,9 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
                             bound, pinned=pinned, graphroot=graphroot,
                             snapshot=take, sleep=nap, monotonic=mono,
                             command=command, baseline=baseline,
-                            stop=stop, cleanup=cleanup)
+                            stop=stop, cleanup=cleanup,
+                            natural_exit=(handle is not None
+                                          and handle.poll() is not None))
                         watchdog.append_group_evidence(
                             root, ident, reason=reason, result="fail_closed",
                             proof=proof)

@@ -336,11 +336,25 @@ def verify_group_bound(bound, table):
         raise GuardExceeded("measurement_unavailable")
     if pgid != bound["pgid"] or bound["pgid"] != bound["pid"]:
         raise GuardExceeded("identity_lost")
+    # The bound leader must remain a genuinely observed live process. A
+    # proven-exited exception is only for short-lived members of a COPY-only
+    # build tree; it may never excuse an unreadable or dead group leader.
+    if (record.get("pid") != pid or record.get("rss") is None
+            or record.get("state") in proc.EXIT_STATES):
+        raise GuardExceeded("measurement_unavailable")
     members = {member for member, item in table.items()
                if item.get("pgid") == pgid}
     members.update(tree.descendants(table, pid))
+    # Build-only launcher trees may contain a child that exited between the
+    # stat and status reads. tree.rss_bytes skips only records with two stat
+    # reads proving the same PID starttime and a Z/X/x exit; every live
+    # unreadable observation still fails closed. Container pilots keep the
+    # strict path because their bound state is not a COPY-only build group.
+    build_only = (bound.get("state") == "bound_group"
+                  and bound.get("mode") == "copy_overlay")
     return {"pid": pid, "pgid": pgid,
-            "rss": tree.rss_bytes(table, members), "members": len(members),
+            "rss": tree.rss_bytes(table, members, allow_exited=build_only),
+            "members": len(members),
             "identity": startup.observation(anchor, table)}
 
 

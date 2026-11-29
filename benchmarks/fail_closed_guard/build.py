@@ -53,13 +53,21 @@ def stop_group(binding, proc_handle, timeout=5):
 
 
 def stop_group_by_id(pgid, *, snapshot=None, sleep=None, clock=None,
-                     timeout=5, verify=None, absent=None):
+                     timeout=5, verify=None, absent=None, quiesced=None,
+                     natural_exit=False):
     """Signal only an exactly verified live group; prove absence conservatively.
 
     ``verify(pgid, table)`` must confirm the bound immutable identity before
     every signal and ``absent(pgid, table)`` must confirm it is gone before a
     proof is claimed. With either callback missing the call refuses, so a
     reused PGID is never signalled or reported as reaped.
+
+    For a build whose launcher already reported a real non-None exit status,
+    ``natural_exit`` allows a no-signal proof only when a full trustworthy
+    snapshot proves the exact group absent, or ``quiesced`` proves only
+    kernel-verified zombies remain. An escaped live descendant is still
+    signalled after exact identity verification; an unproven group always
+    fails closed.
     """
     pgid = int(pgid)
     if pgid <= 0 or verify is None or absent is None:
@@ -69,8 +77,17 @@ def stop_group_by_id(pgid, *, snapshot=None, sleep=None, clock=None,
     take = snapshot if snapshot is not None else proc.snapshot
     deadline = now() + timeout
     table = take()
+    if natural_exit and absent(pgid, table):
+        return {"process_group": pgid, "stopped": True,
+                "method": "natural_exit_absence_proven",
+                "kernel_enforcement": False}
+    if natural_exit and quiesced is not None and quiesced(pgid, table):
+        return {"process_group": pgid, "stopped": True,
+                "method": "natural_exit_quiesced",
+                "kernel_enforcement": False}
     if not verify(pgid, table):
-        raise TeardownError("identity_lost_before_signal")
+        raise TeardownError("natural_exit_unproven" if natural_exit
+                            else "identity_lost_before_signal")
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:

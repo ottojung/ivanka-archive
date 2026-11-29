@@ -12,16 +12,107 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fail_closed_guard import build, proc, tree
+from fail_closed_guard import build, proc, tree, watchdog
 from fail_closed_guard.errors import GuardExceeded
 
 
 def rec(pid, ppid=1, rss=1000, state="S", starttime=10, pid_ns=1,
-        exit_proven=False):
-    return {"pid": pid, "ppid": ppid, "pgid": 1, "starttime": starttime,
+        exit_proven=False, pgid=1):
+    return {"pid": pid, "ppid": ppid, "pgid": pgid, "starttime": starttime,
             "pid_ns": pid_ns, "cmdline_sha": "c", "state": state,
             "exit_proven": exit_proven, "rss": rss, "cgroup": "0::/",
             "structural_unavailable": False}
+
+
+class NaturalGroupTeardownTest(unittest.TestCase):
+    def test_absent_group_proves_natural_exit_without_signal(self):
+        proof = build.stop_group_by_id(
+            100, snapshot=lambda: {}, sleep=lambda _: None, clock=lambda: 0.0,
+            verify=lambda pgid, table: False,
+            absent=lambda pgid, table: True, natural_exit=True)
+        self.assertEqual(proof["method"], "natural_exit_absence_proven")
+        self.assertTrue(proof["stopped"])
+
+    def test_quiescent_group_proves_natural_exit_without_signal(self):
+        proof = build.stop_group_by_id(
+            100, snapshot=lambda: {}, sleep=lambda _: None, clock=lambda: 0.0,
+            verify=lambda pgid, table: False,
+            absent=lambda pgid, table: False,
+            quiesced=lambda pgid, table: {"quiescent": True},
+            natural_exit=True)
+        self.assertEqual(proof["method"], "natural_exit_quiesced")
+
+    def test_unproven_natural_exit_fails_closed(self):
+        with self.assertRaises(Exception):
+            build.stop_group_by_id(
+                100, snapshot=lambda: {}, sleep=lambda _: None,
+                clock=lambda: 0.0, verify=lambda pgid, table: False,
+                absent=lambda pgid, table: False, natural_exit=True)
+
+    def test_without_natural_exit_flag_still_signals_verified_group(self):
+        signalled = []
+
+        def kill(pgid, sig):
+            signalled.append((pgid, sig))
+
+        with patch("os.killpg", side_effect=kill):
+            proof = build.stop_group_by_id(
+                100, snapshot=lambda: {}, sleep=lambda _: None,
+                clock=lambda: 0.0,
+                verify=lambda pgid, table: not signalled,
+                absent=lambda pgid, table: bool(signalled))
+        self.assertEqual(signalled, [(100, 15)])
+        self.assertTrue(proof["stopped"])
+
+
+class BuildGroupBoundExitRaceTest(unittest.TestCase):
+    def bound(self, *, build_mode=True):
+        bound = {"state": "bound_group", "pid": 100, "pgid": 100,
+                 "fingerprint": (10, 7, "c"), "stable": True}
+        if build_mode:
+            bound["mode"] = "copy_overlay"
+        return bound
+
+    def table(self, *, child_exited=True, leader_exited=False):
+        child = rec(101, ppid=100, rss=None, pid_ns=7, pgid=100,
+                    state="Z" if child_exited else "R",
+                    exit_proven=child_exited)
+        root = rec(100, rss=None if leader_exited else 1000, pid_ns=7,
+                   pgid=100, state="Z" if leader_exited else "S",
+                   exit_proven=leader_exited)
+        return {100: root, 101: child}
+
+    def test_build_group_accepts_only_proven_exited_children(self):
+        observed = watchdog.verify_group_bound(
+            self.bound(), self.table())
+        self.assertEqual(observed["rss"], 1000)
+        self.assertEqual(observed["members"], 2)
+
+    def test_pilot_group_still_fails_closed_on_exited_child(self):
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_group_bound(self.bound(build_mode=False),
+                                        self.table())
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
+
+    def test_live_unreadable_child_never_becomes_zero(self):
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_group_bound(self.bound(),
+                                        self.table(child_exited=False))
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
+
+    def test_exited_group_leader_is_never_treated_as_measured(self):
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_group_bound(self.bound(),
+                                        self.table(leader_exited=True))
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
+
+    def test_independent_watchdog_verify_bound_build_group(self):
+        observed = watchdog.verify_bound(self.bound(), {}, self.table())
+        self.assertEqual(observed["rss"], 1000)
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_bound(self.bound(build_mode=False), {},
+                                  self.table())
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
 
 
 class BuildSnapshotExitRaceTest(unittest.TestCase):
