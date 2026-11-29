@@ -33,6 +33,11 @@ pub(crate) fn build(contigs: &[Vec<u8>]) -> Hits {
                 .push((candidate, position));
         }
     }
+    #[cfg(feature = "ouj-repeated-placement")]
+    {
+        super::bounded::cap(&mut index);
+        return index;
+    }
     index.retain(|_, loci| loci.len() <= 8);
     index
 }

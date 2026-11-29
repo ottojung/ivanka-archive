@@ -4,5 +4,9 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 
+[features]
+# Opt-in diagnostic: fair, per-candidate placement cap for repeated 31-mers.
+ouj-repeated-placement = []
+
 [dependencies]
 flate2 = "1.1"
