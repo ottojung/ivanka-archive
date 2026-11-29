@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 from . import exploratory_policy, job_temp, px_metrics, px_retention
+from . import px_remap_dispatch
 from . import px_cohort_scheduler as sched
 from . import px_supervisor as sup
 from .exploratory_runtime import launch
@@ -524,6 +525,8 @@ def main():
                         help="audit stale job temporaries at cohort end; no deletion")
     parser.add_argument("--apply-temp", action="store_true",
                         help="reclaim verified stale job temporaries (requires --armed)")
+    parser.add_argument("--remap-grant", type=Path,
+                        help="explicit bounded coordinator grant for remap arms")
     args = parser.parse_args()
     if args.audit_temp:
         if args.apply_temp and not args.armed:
@@ -581,8 +584,13 @@ def main():
 
     runner = SupervisedRunner(args.registry, baseline, launch.operate,
                               args.root, image_resolver=bind_image)
+    # Case-bound coordinator grant is the owner reservation; default path
+    # accepts future grants without service restart, missing grant defers.
+    remap_grant = args.remap_grant or (args.root / "remap-grant.json")
+    remap_runner = px_remap_dispatch.RemapDispatch(
+        args.root, grant_path=remap_grant)
     result = sup.BackgroundSupervisor(args.registry, baseline, source, args.root,
-                                      runner,
+                                      runner, remap_runner=remap_runner,
                                       diagnostics=posthoc_extract_and_retain
                                       ).start(armed=True)
     print(json.dumps(result, sort_keys=True))

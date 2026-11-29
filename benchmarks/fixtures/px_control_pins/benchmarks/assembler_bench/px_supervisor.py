@@ -90,25 +90,100 @@ def verify_handoff(root, registry, tool, *, provenance_root=None):
         bound, pilot, "pilot", provenance_root)
 
 
-def balanced_pending(plan, pending):
-    """Catch up the least-complete admitted methods, with priority at parity.
+class _Pending(list):
+    """Pending arms plus per-run remap state, without changing call arity."""
 
-    All methods have the same expected case count per cohort, so a longer
-    remaining queue means less completed work. Priority methods win ties,
-    but cannot monopolize the worker once they have caught up.
-    Physical precedes synthetic. P1 STOP remains outside this ordering.
-    Unavailable methods have no eligible queue and do not block others.
+    remap_state = None
+
+
+def balanced_pending(plan, pending):
+    """Cross-cohort normalized completion with bounded remap feedback.
+
+    Compare exact completion fractions across both cohort sizes so a zero/one
+    synthetic stream is not starved behind physical cases. Remap participates
+    in both cohorts from the same queue; a deferred remap arm is withheld
+    until a real arm completes, then reconsidered once (no busy loop).
     """
-    tools = plan["tools"]
-    for cohort in sched.COHORTS:
-        queues = {tool: deque() for tool in tools}
-        for arm in pending:
-            if arm["cohort"] == cohort and arm["tool_id"] in queues:
-                queues[arm["tool_id"]].append(arm)
-        while any(queues.values()):
-            tool = max(tools, key=lambda name: (
-                len(queues[name]), name in PRIORITY_PX_TOOLS))
-            yield queues[tool].popleft()
+    from fractions import Fraction
+    state = getattr(pending, "remap_state", None)
+    if state is None:
+        state = {}
+        try:
+            pending.remap_state = state
+        except AttributeError:
+            pass
+    deferred = state.setdefault("deferred_aliases", set())
+    requeued = state.setdefault("remap_requeued", [])
+    state.setdefault("remap_boundary_blocked", False)
+    state.setdefault("boundary_retries", 0)
+
+    tools = list(plan["tools"])
+    if sched.REMAP_TOOL_ID not in tools:
+        tools.append(sched.REMAP_TOOL_ID)
+    keys = [(cohort, tool) for cohort in sched.COHORTS for tool in tools]
+    expected = plan.get("expected_counts", sched.EXPECTED_COUNTS)
+    queues = {key: deque() for key in keys}
+    queued_ids = set()
+    for arm in pending:
+        key = (arm["cohort"], arm["tool_id"])
+        if key in queues:
+            queues[key].append(arm)
+            queued_ids.add(id(arm))
+    served = set()
+
+    def apply_feedback():
+        outcome = state.pop("feedback", None)
+        if outcome is None:
+            return
+        arm, result = outcome
+        if result == "deferred" and arm["tool_id"] == sched.REMAP_TOOL_ID:
+            if id(arm) not in deferred:
+                deferred.add(id(arm))
+                requeued.append(arm)
+            served.discard(id(arm))
+            state["remap_boundary_blocked"] = True
+            state["boundary_retries"] = state.get("boundary_retries", 0) + 1
+        elif result != "stopped":
+            deferred.clear()
+            state["remap_boundary_blocked"] = False
+            state["boundary_retries"] = 0
+            for retry in requeued:
+                key = (retry["cohort"], retry["tool_id"])
+                if (key in queues and id(retry) not in queued_ids
+                        and id(retry) not in served):
+                    queues[key].append(retry)
+                    queued_ids.add(id(retry))
+        else:
+            deferred.discard(id(arm))
+
+    while True:
+        apply_feedback()
+        active = [key for key in keys if queues[key]
+                  and id(queues[key][0]) not in served
+                  and not (state.get("remap_boundary_blocked")
+                           and key[1] == sched.REMAP_TOOL_ID)]
+        if active:
+            key = min(active, key=lambda k: (
+                Fraction(expected[k[0]] - len(queues[k]), expected[k[0]]),
+                k[1] not in PRIORITY_PX_TOOLS))
+            arm = queues[key].popleft()
+            queued_ids.discard(id(arm))
+            served.add(id(arm))
+            yield arm
+            continue
+        if (state.get("remap_boundary_blocked")
+                and state.get("boundary_retries", 0) <= 1):
+            state["boundary_retries"] += 1
+            state["remap_boundary_blocked"] = False
+            deferred.clear()
+            for retry in requeued:
+                key = (retry["cohort"], retry["tool_id"])
+                if (key in queues and id(retry) not in queued_ids
+                        and id(retry) not in served):
+                    queues[key].append(retry)
+                    queued_ids.add(id(retry))
+            continue
+        return
 
 
 class BackgroundSupervisor:
@@ -117,7 +192,8 @@ class BackgroundSupervisor:
     def __init__(self, registry, baseline, source, root, runner,
                  reserve_bytes=1024**3, clock=time.monotonic, sleep=time.sleep,
                  diagnostics=None, retain=None, scorer=None, scorer_sha=None,
-                 disk_retry_extra_bytes=disk_admission.DEFAULT_EXTRA_BYTES):
+                 disk_retry_extra_bytes=disk_admission.DEFAULT_EXTRA_BYTES,
+                 remap_runner=None):
         self.registry = Path(registry)
         self.baseline = json.loads(Path(baseline).read_text())
         self.source, self.root = source, Path(root)
@@ -127,6 +203,7 @@ class BackgroundSupervisor:
         self.disk_retry_reserve_bytes, self.disk_retry_unavailable_reason = (
             disk_admission.retry_reservation_or_reason(
                 reserve_bytes, disk_retry_extra_bytes))
+        self.remap_runner = remap_runner
         self.clock, self.sleep = clock, sleep
         self.diagnostics = diagnostics
         self.retain = retain
@@ -143,14 +220,17 @@ class BackgroundSupervisor:
         for tool in plan["tools"]:
             if not verify_handoff(self.root, self.registry, tool):
                 raise HandoffRequired("no verified image-agent handoff for " + tool)
-        pending = sched.resume(plan, self.root)
+        pending = _Pending(sched.resume(plan, self.root))
+        pending.remap_state = {}
         completed, deferred = [], []
         stopped = False
+        remap_state = pending.remap_state
         for arm in balanced_pending(plan, pending):
             if self._stopped():
                 stopped = True
                 break
             outcome = self._run_arm(arm, plan, completed)
+            remap_state["feedback"] = (arm, outcome)
             if outcome == "stopped":
                 # The inner drain boundary may have observed a STOP that the
                 # owner retired before control returned here. Remember it so
@@ -158,7 +238,9 @@ class BackgroundSupervisor:
                 stopped = True
                 break
             if outcome == "deferred":
-                deferred.append(sched.receipt_id(arm))
+                rid = sched.receipt_id(arm)
+                if rid not in deferred:
+                    deferred.append(rid)
         status = "stopped" if (stopped or self._stopped()) else (
             "deferred" if deferred else "idle" if not pending else "advanced")
         return {"status": status, "completed": completed, "deferred": deferred,
@@ -239,7 +321,25 @@ class BackgroundSupervisor:
             # same reservation under the actual worker lock before spawn.
             sched.admit_arm(self.registry, self.baseline, self.root,
                             dispatch_reserve)
-            case = self.source.case(arm["cohort"], arm["alias"])
+            case_alias = ("PX-" + arm["alias"]
+                          if arm.get("tool_id") == sched.REMAP_TOOL_ID
+                          else arm["alias"])
+            case = self.source.case(arm["cohort"], case_alias)
+            if arm.get("tool_id") == sched.REMAP_TOOL_ID:
+                from types import SimpleNamespace
+                truth_manifest = truth_fasta = None
+                if arm["cohort"] == "synthetic":
+                    case_dir = case.r1.parent.parent
+                    if case.source_id != arm.get("source_id"):
+                        raise ValueError("remap truth source identity drift")
+                    truth_manifest = case_dir / "manifest.json"
+                    truth_fasta = case_dir / "hidden-truth" / "haplotypes.fasta"
+                case = SimpleNamespace(alias=arm["alias"],
+                                       cohort=arm["cohort"],
+                                       r1=case.r1, r2=case.r2,
+                                       input_hashes=case.input_hashes,
+                                       truth_manifest=truth_manifest,
+                                       truth_fasta=truth_fasta)
             if dispatch_reserve != self.reserve_bytes:
                 # Extra disk_stop headroom must be verified under the actual
                 # worker lock before claim/spawn; fail closed before consuming
@@ -259,6 +359,20 @@ class BackgroundSupervisor:
                 # Consume the one-shot durably before any child can spawn; an
                 # interrupted dispatch must not be dispatchable again.
                 authz.claim(self.root, arm)
+            if arm.get("tool_id") == sched.REMAP_TOOL_ID:
+                if self.remap_runner is None:
+                    return "deferred"
+                if self._stopped():
+                    return "stopped"
+                report = self.remap_runner(
+                    arm, case,
+                    global_stop_path=str(self.root / STOP_FILE))
+                if (not isinstance(report, dict)
+                        or report.get("outcome") not in ("success", "failure")):
+                    return "deferred"
+                completed.append(sched.receipt_id(arm))
+                sched.write_checkpoint(self.root, plan, completed)
+                return
             report = self._run_runner(arm, case, dispatch_reserve)
             receipt = self._record(arm, report)
             # Publish observed RAM for EVERY terminal arm, including failures;

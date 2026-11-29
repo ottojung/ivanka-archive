@@ -163,7 +163,7 @@ def _require_guard_bounds(plan: dict) -> None:
         raise ValueError("plan RSS guard is not 4e9 bytes")
     if guard.get("cpu_allocation") != CPU_ALLOCATION:
         raise ValueError("plan CPU allocation drifted")
-    # Founder Intent 018: no reserve threshold gate.
+    # Founder Intent018: no available-space reserve threshold gate.
     if guard.get("kernel_enforcement") is not False:
         raise ValueError("kernel enforcement must remain false/unclaimed")
 
@@ -211,7 +211,7 @@ def preflight(plan: dict, *, free_bytes=None, exclusive_slot: bool,
         reasons.append("image_missing")
     if image_rebuilt:
         reasons.append("image_rebuilt")
-    # Founder Intent 018: free_bytes no longer gates admission.
+    # Founder Intent018: free_bytes is never queried and never gates admission.
     capacity = remap_runner.capacity_decision(free_bytes)
     admitted = not reasons
     return {
@@ -501,7 +501,8 @@ def retain_case_artifacts(*, attempt_dir: Path, receipt: dict,
 def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
                  output_dir: Path, attempt_dir: Path,
                  runner=None, original_manifest=None, scorer=None,
-                 operator_owner=None, stop_path=None, watchdog_ready=None,
+                 operator_owner=None, stop_path=None, global_stop_path=None,
+                 watchdog_ready=None,
                  watchdog_path=None, watchdog_graphroot=None,
                  guard_root=None, disk_path=None, spawn=None) -> dict:
     """Execute one guarded remap pilot case.
@@ -531,6 +532,7 @@ def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
         manifest = original_manifest or remap_guarded_exec.load_original_input_manifest()
         run_kwargs = dict(output_dir=output_dir, attempt_dir=attempt_dir,
                           owner=operator_owner, stop_path=stop_path,
+                          global_stop_path=global_stop_path,
                           watchdog_ready=watchdog_ready,
                           watchdog_path=watchdog_path,
                           watchdog_graphroot=watchdog_graphroot, spawn=spawn)
@@ -576,6 +578,12 @@ def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
             guard_receipt=run.get("guard_receipt"),
         )
     diagnostics = {}
+    # Forward the audited in-container timing identity into the receipt so a
+    # measured arm records provenance, not just an unbound wall number.
+    if isinstance(run.get("timing_origin"), str):
+        diagnostics["timing_origin"] = run["timing_origin"]
+    if isinstance(run.get("timing_sha256"), str):
+        diagnostics["timing_sha256"] = run["timing_sha256"]
     unavailable = list(remap_runner.NA_METRICS)
     score = None
     seconds = run.get("wall_seconds")

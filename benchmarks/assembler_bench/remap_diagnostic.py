@@ -148,8 +148,7 @@ def validate_registry(registry):
             or guard.get("max_rss_bytes") != 4_000_000_000
             or guard.get("cpu_allocation") != 2
             or guard.get("exclusive_execution_slot") is not True
-            or guard.get("kernel_enforcement") is not False
-            ):
+            or guard.get("kernel_enforcement") is not False):
         raise ValueError("remap does not declare the shared resource guard")
     if registry.get("acceptance_effect") != "none":
         raise ValueError("remap registry claims a project acceptance effect")

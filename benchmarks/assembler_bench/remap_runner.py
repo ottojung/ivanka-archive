@@ -247,8 +247,8 @@ def plan_case(case: Case, manifest: str, *, stamp: str, token: str) -> dict:
     return plan
 
 
-def capacity_decision(free_bytes: int) -> dict:
-    """Founder Intent 018: available-space capacity is not an admission gate."""
+def capacity_decision(free_bytes=None) -> dict:
+    """Founder Intent018: available-space capacity is not an admission gate."""
     del free_bytes
     return {
         "schema": CAPACITY_SCHEMA,

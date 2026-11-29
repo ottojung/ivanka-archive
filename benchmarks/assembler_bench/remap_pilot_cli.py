@@ -129,7 +129,7 @@ class LiveProbes:
     """
 
     def disk_free(self, path, *, reserve_bytes=None) -> int | None:
-        """Founder Intent 018: no free-space query; capacity gate removed."""
+        """Founder Intent018: no available-space query; capacity gate removed."""
         del path, reserve_bytes
         return None
 
@@ -253,13 +253,6 @@ class LiveProbes:
         return result.stdout.strip() if result.returncode == 0 else None
 
 
-class _Usage:
-    """Minimal freeBytes object for the read-only statvfs probe."""
-
-    def __init__(self, free):
-        self.free = free
-
-
 def build_readiness_report(*, alias, reads_dir, attempt_dir, cidfile, stamp,
                            token, config=None, probes=None, snapshot=None) -> dict:
     """Derive a typed, fail-closed readiness report. NEVER executes a case."""
@@ -287,7 +280,7 @@ def build_readiness_report(*, alias, reads_dir, attempt_dir, cidfile, stamp,
         "admitted": False,
     }
 
-    # 0) Founder Intent 018: available-space capacity is no longer a gate.
+    # 0) Founder Intent018: available-space capacity is no longer a gate.
     report["capacity"] = {
         "gate": "removed_intent_018",
         "capacity_admitted": True,
@@ -355,7 +348,7 @@ def build_readiness_report(*, alias, reads_dir, attempt_dir, cidfile, stamp,
                          config.storage_conf)
     report["image"] = image
     preflight = ctl.preflight(
-        plan, free_bytes=None,  # Founder Intent 018: no free-space probe
+        plan, free_bytes=None,  # Intent018: no available-space probe
         exclusive_slot=bool(probes.lock_free(config.lock_path)),
         image_present=bool(image.get("present")), image_rebuilt=False)
     report["preflight"] = preflight
@@ -556,7 +549,9 @@ def _ensure_timer_script(attempt_dir) -> Path:
 def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
                    operator, authorization_file, watchdog_checker_file,
                    panel_path, config=None, probes=None, snapshot=None,
-                   clock=None, execute=None) -> dict:
+                   clock=None, execute=None, truth_manifest=None,
+                   truth_fasta=None, expected_truth_sha256=None,
+                   global_stop_path=None) -> dict:
     """Authorized single-case execution via the unchanged merged controller."""
     config = config or ReadinessConfig()
     readiness = build_readiness_report(
@@ -577,8 +572,12 @@ def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
         return out
 
     graphroot, runroot = _storage_paths(config.storage_conf)
-    if not str(alias).startswith("R"):
-        blockers.append("only_physical_execute_supported")
+    alias_prefix = str(alias)[:1]
+    if alias_prefix not in ("R", "H"):
+        blockers.append("unsupported_remap_alias")
+    if alias_prefix == "H" and not (
+            truth_manifest and truth_fasta and expected_truth_sha256):
+        blockers.append("synthetic_truth_pins_required")
     if digest_file(panel_path) != runner.PANEL_SHA256:
         blockers.append("panel_digest_drift")
     if readiness["shared_guard"].get("stop", {}).get("owner") != str(operator):
@@ -616,12 +615,16 @@ def execute_report(*, alias, reads_dir, attempt_dir, cidfile, stamp, token,
         r1_name=inputs["read_basenames"][0],
         r2_name=inputs["read_basenames"][1])
     pilot = ctl.PilotCase(
-        case=case, panel_path=str(panel_path), panel_sha256=runner.PANEL_SHA256)
+        case=case, panel_path=str(panel_path), panel_sha256=runner.PANEL_SHA256,
+        truth_manifest=str(truth_manifest) if truth_manifest else None,
+        truth_fasta=str(truth_fasta) if truth_fasta else None,
+        expected_truth_sha256=expected_truth_sha256)
     receipt = (execute or ctl.execute_case)(
         pilot, plan=readiness["plan"],
         preflight_result=readiness["preflight"],
         output_dir=Path(attempt_dir), attempt_dir=Path(attempt_dir),
         operator_owner=str(operator), stop_path=config.stop_path,
+        global_stop_path=global_stop_path,
         watchdog_ready=checker, guard_root=config.guard_root)
     out["executed"] = True
     out["execution_authorized"] = True
