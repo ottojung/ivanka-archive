@@ -463,24 +463,47 @@ def handle_terminal(config, phase, health, journal, runner, board):
 
     manifest_path = Path(config["artifacts_dir"]) / "manifest.json"
     if phase == "COMPLETE":
-        try:
-            manifest, reasons = ensure_artifacts(config, runner)
-        except InfraError as exc:
-            # Tool infra is retryable, not a scientific verdict. Defer durably
-            # rather than letting the exception kill the process and silently
-            # stop the s6 service with no notice and an empty handled journal.
-            record_tool_infra_deferred(config, key, phase, health, attempts, exc)
-            journal["handled"][key] = {"phase": phase, "done": False, "attempts": attempts,
-                                       "outcome": "tool_infra_deferred", "error": str(exc),
-                                       "utc": utcnow()}
-            log(f"tool infrastructure failure deferred to next poll ({attempts} attempts): {exc}")
-            return False
+        prior = handled or {}
+        if (prior.get("outcome") == "integrity_retry_pending"
+                and isinstance(prior.get("reasons"), list) and prior["reasons"]):
+            # A prior poll already fail-closed this evidence. Reuse the recorded
+            # verdict so a board outage never triggers repeated expensive rescoring.
+            manifest, reasons = None, prior["reasons"]
+            log("reusing recorded integrity verdict; no rescoring on deferred retry")
+        else:
+            try:
+                manifest, reasons = ensure_artifacts(config, runner)
+            except InfraError as exc:
+                # Tool infra is retryable, not a scientific verdict. Defer durably
+                # rather than letting the exception kill the process and silently
+                # stop the s6 service with no notice and an empty handled journal.
+                record_tool_infra_deferred(config, key, phase, health, attempts, exc)
+                journal["handled"][key] = {"phase": phase, "done": False, "attempts": attempts,
+                                           "outcome": "tool_infra_deferred", "error": str(exc),
+                                           "utc": utcnow()}
+                log(f"tool infrastructure failure deferred to next poll ({attempts} attempts): {exc}")
+                return False
         context["manifest"] = manifest
         context["reasons"] = reasons
-        # Integrity failure is a verdict, not an infra error: notify once, no retry loop.
-        if reasons:
+        if reasons and manifest is None:
+            # Integrity failure is a verdict, not an infra error, but a board
+            # outage is retryable infrastructure. Defer it durably instead of
+            # letting InfraError escape run() into the s6 sleep-and-hold path.
             body = build_body(phase, context)
-            with_retry(lambda: record_board(context, None, body, board), "board integrity notice")
+            try:
+                with_retry(lambda: record_board(context, None, body, board), "board integrity notice")
+            except InfraError as exc:
+                if attempts >= config.get("max_attempts", 5):
+                    log(f"board integrity notice permanently failed after {attempts} attempts: {exc}")
+                    journal["handled"][key] = {"phase": phase, "done": True, "attempts": attempts,
+                                               "outcome": "board_integrity_notice_exhausted",
+                                               "reasons": reasons, "error": str(exc), "utc": utcnow()}
+                    return True
+                journal["handled"][key] = {"phase": phase, "done": False, "attempts": attempts,
+                                           "outcome": "integrity_retry_pending", "reasons": reasons,
+                                           "error": str(exc), "utc": utcnow()}
+                log(f"board integrity notice deferred to next poll ({attempts} attempts)")
+                return False
             journal["handled"][key] = {"phase": phase, "done": True, "attempts": attempts,
                                        "outcome": "INTEGRITY_FAILURE", "reasons": reasons,
                                        "utc": utcnow()}

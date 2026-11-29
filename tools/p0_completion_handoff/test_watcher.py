@@ -369,6 +369,75 @@ class HandoffTests(Harness):
         self.assertEqual(log.count("=== " + first + " ==="), 1)
         self.assertEqual(log.count("=== " + second + " ==="), 1)
 
+    def test_integrity_board_outage_defers_without_crash_or_premature_post(self):
+        """C3: a board outage on the fail-closed path must never escape run()."""
+        self.finish_board_script()
+        os.environ["STUB_AUDIT_JSON"] = json.dumps(audit_doc(attested=150))
+        self.fail_file.write_text("99")
+        self.write_health(dict(HEALTH, state="P0_FULL_SEVEN_QUALIFIED", completed=198,
+                               final_all_r_sha256="abc123"))
+        cfg = self.config()
+        cfg["exit_when_done"] = True
+        # On the pre-fix source InfraError escapes here; the test errors out.
+        self.assertEqual(W.run(cfg, max_polls=1), 0)
+        # Non-vacuity: the real board boundary was exercised through bounded retry.
+        self.assertEqual(self.fail_file.read_text(), "96")
+        # Only the readback ran: no final decision and no premature notice.
+        self.assertEqual(self.invocations(), ["audit"])
+        self.assertEqual(self.board_log.read_text(), "")
+        journal = json.loads((self.artifacts / "journal.json").read_text())
+        entry = next(iter(journal["handled"].values()))
+        self.assertFalse(entry["done"])
+        self.assertEqual(entry["outcome"], "integrity_retry_pending")
+        self.assertIn("audit_not_198_attested", entry["reasons"])
+
+    def test_integrity_board_retry_converges_without_rescoring(self):
+        """C3: the deferred integrity notice retries once, reusing the verdict."""
+        self.finish_board_script()
+        os.environ["STUB_AUDIT_JSON"] = json.dumps(audit_doc(attested=150))
+        self.fail_file.write_text("3")
+        self.write_health(dict(HEALTH, state="P0_FULL_SEVEN_QUALIFIED", completed=198,
+                               final_all_r_sha256="abc123"))
+        cfg = self.config()
+        cfg["exit_when_done"] = False
+        cfg["max_attempts"] = 5
+        W.run(cfg, max_polls=1)
+        # Non-vacuity: all three injected board failures actually fired.
+        self.assertEqual(self.fail_file.read_text(), "0")
+        self.assertEqual(self.invocations(), ["audit"])
+        self.assertEqual(self.board_log.read_text(), "")
+        # Next poll posts the one fail-closed notice without rescoring the tools.
+        W.run(cfg, max_polls=1)
+        self.assertEqual(self.invocations(), ["audit"])
+        body = self.board_log.read_text()
+        self.assertIn("final_decision: INTEGRITY_FAILURE", body)
+        self.assertEqual(body.count("[p0-completion-handoff]"), 1)
+        journal = json.loads((self.artifacts / "journal.json").read_text())
+        entry = next(iter(journal["handled"].values()))
+        self.assertTrue(entry["done"])
+        self.assertEqual(entry["outcome"], "INTEGRITY_FAILURE")
+
+    def test_integrity_board_outage_exhausts_without_crash_or_loop(self):
+        """C3: exhausted integrity notice is durably recorded, never a silent stop."""
+        self.finish_board_script()
+        os.environ["STUB_AUDIT_JSON"] = json.dumps(audit_doc(attested=150))
+        self.fail_file.write_text("99")
+        self.write_health(dict(HEALTH, state="P0_FULL_SEVEN_QUALIFIED", completed=198,
+                               final_all_r_sha256="abc123"))
+        cfg = self.config()
+        cfg["exit_when_done"] = False
+        cfg["max_attempts"] = 1
+        # On the pre-fix source InfraError escapes here; the test errors out.
+        self.assertEqual(W.run(cfg, max_polls=1), 0)
+        self.assertEqual(self.fail_file.read_text(), "96")
+        self.assertEqual(self.invocations(), ["audit"])
+        self.assertEqual(self.board_log.read_text(), "")
+        journal = json.loads((self.artifacts / "journal.json").read_text())
+        entry = next(iter(journal["handled"].values()))
+        self.assertTrue(entry["done"])
+        self.assertEqual(entry["outcome"], "board_integrity_notice_exhausted")
+        self.assertIn("audit_not_198_attested", entry["reasons"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

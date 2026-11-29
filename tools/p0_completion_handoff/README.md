@@ -44,6 +44,11 @@ seven-way gate (Intent 006) is explicitly called out as still required.
    exhaustion is recorded at `max_attempts` per transition. An exact-tool
    outage is written to `tool-infra-deferred.json` and retried on the next
    poll, so a transient tool failure can never stop the s6 service silently.
+   The fail-closed integrity notice uses the same defer-and-retry pattern: a
+   board outage on that path records `integrity_retry_pending` with the
+   reason list and is retried on the next poll, reusing the recorded verdict
+   instead of scoring the evidence again. Exhaustion is recorded as
+   `board_integrity_notice_exhausted`; neither path emits a pass.
 7. **Anonymized output.** PR433/PR435 emit only counts, category names and the
    three public pinned digests; the watcher checks `contains_sample_identifiers`
    is false and `qualification_claim`/`expanded_claim` are `NONE`.
@@ -70,7 +75,7 @@ it deliberately, remove the symlink and run `s6-svscanctl -a /run/service`.
 ## Verify
 
 ```sh
-python3 -m unittest tools.p0_completion_handoff.test_watcher -v   # 12 synthetic cases
+python3 -m unittest tools.p0_completion_handoff.test_watcher -v   # 17 synthetic cases
 python3 -O -m unittest tools.p0_completion_handoff.test_watcher    # identical under -O
 ruff check --select E4,E9,F,B006,B018,B023 tools/p0_completion_handoff
 tail -f "$STATE/service.log"
@@ -80,9 +85,10 @@ Synthetic coverage: phase classification, complete handoff, hash-attested
 artifacts, restart idempotency, journal loss, tamper-triggered re-preservation,
 FATAL notice, PAUSED not treated as finished, integrity failure fail-closed,
 board outage retry/success, board outage exhaustion, tool-infra exhaustion
-deferral and recovery, per-issue partial board failure idempotency, and
-anonymization checks. All external boundaries are stubbed; no live controller
-or board is touched.
+deferral and recovery, per-issue partial board failure idempotency, integrity
+notice outage deferral/retry without rescoring, integrity notice exhaustion,
+and anonymization checks. All external boundaries are stubbed; no live
+controller or board is touched.
 
 ## Handoff contract
 
