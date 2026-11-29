@@ -26,7 +26,8 @@ def build(root, *, source_commit, role, portable_sha, native_sha,
           omit_release=False, wrong_release_proof=False, wrong_bind_plan=False,
           wrong_bind_graphroot=False, wrong_bind_storage_conf=False,
           wrong_teardown=False, foreign_owner_release=False, omit_result=False,
-          portable_binary_path="/fixture/portable-binary", base_image=None):
+          portable_binary_path="/fixture/portable-binary", base_image=None,
+          teardown_method="verified_exact_group"):
     """Create a complete, schema-authentic copy_overlay postbuild evidence set."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -46,7 +47,7 @@ def build(root, *, source_commit, role, portable_sha, native_sha,
         "fresh_absence_check": True, "kernel_enforcement": False,
     }
     teardown = {"process_group": pid, "stopped": True,
-                "method": "verified_exact_group", "kernel_enforcement": False,
+                "method": teardown_method, "kernel_enforcement": False,
                 "orphan_cleanup": cleanup}
 
     # Real copy_overlay result.json shape.

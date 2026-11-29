@@ -616,6 +616,32 @@ class PortableArtifactPlanTests(unittest.TestCase):
             r.run(args_missing,
                   copy_overlay_root=tmp.name)
 
+    def test_natural_exit_teardown_methods_are_accepted_end_to_end(self):
+        """A genuine natural exit must produce a usable postbuild receipt."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        plan = r.load_portable_plan()
+        for method in ("natural_exit_absence_proven", "natural_exit_quiesced"):
+            with self.subTest(method=method):
+                root = Path(tmp.name) / method
+                info = self._fixture(str(root), teardown_method=method)
+                verified = r.verify_portable_postbuild_receipt(
+                    info["receipt_path"], expected_sha=info["receipt_sha"],
+                    plan=plan, root=str(root))
+                self.assertTrue(verified["build_executed"])
+                self.assertTrue(verified["image_identity_verified"])
+                self.assertTrue(verified["copy_overlay_result"]["released"])
+                self.assertEqual(verified["copy_overlay_result"]["plan_sha256"],
+                                 info["plan_sha"])
+        # Any other method stays rejected; the accepted set is deliberately
+        # narrow and every other proof field remains mandatory.
+        root = Path(tmp.name) / "unknown"
+        info = self._fixture(str(root), teardown_method="unverified_exit")
+        with self.assertRaisesRegex(ValueError, "teardown proof incomplete"):
+            r.verify_portable_postbuild_receipt(
+                info["receipt_path"], expected_sha=info["receipt_sha"],
+                plan=plan, root=str(root))
+
     def test_postbuild_receipt_requires_sha_pin(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -526,6 +526,16 @@ def verify_portable_binary(path, source_commit=None, *, plan=None):
 
 
 PORTABLE_POSTBUILD_SCHEMA = "ivanka.p1.portable-postbuild-receipt.v1"
+# A successful COPY-only build may finish before its stop callback. The
+# natural-exit proofs carry the same exact-group identity, released lease,
+# orphan cleanup and kernel-enforcement facts as a signalled teardown; only
+# these two additional method names are accepted. Every other proof field is
+# still checked unchanged below.
+COPY_OVERLAY_TEARDOWN_METHODS = frozenset({
+    "verified_exact_group",
+    "natural_exit_absence_proven",
+    "natural_exit_quiesced",
+})
 
 
 def normalize_digest(value):
@@ -647,7 +657,7 @@ def verify_copy_overlay_lease(root, ident, *, plan_sha, base_layers,
     cleanup = teardown.get("orphan_cleanup")
     if (teardown.get("process_group") != pid
             or teardown.get("stopped") is not True
-            or teardown.get("method") != "verified_exact_group"
+            or teardown.get("method") not in COPY_OVERLAY_TEARDOWN_METHODS
             or teardown.get("kernel_enforcement") is not False
             or not isinstance(cleanup, dict)
             or cleanup.get("method") != "exact_full_id_base_proof"
