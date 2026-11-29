@@ -1,0 +1,275 @@
+diff --git a/src/assembler/run/finish.rs b/src/assembler/run/finish.rs
+index 04051ff3..22c76e6f 100644
+--- a/src/assembler/run/finish.rs
++++ b/src/assembler/run/finish.rs
+@@ -14,14 +14,13 @@ pub(super) fn write(
+     standard: bool,
+     prepared: super::prepare::Prepared,
+     skip_matching_seeds: Option<&str>,
++    echo_seeds: Option<&str>,
+ ) -> Result<usize, Box<dyn Error>> {
+-    let super::prepare::Prepared {
+-        reads,
+-        contigs,
+-        support: supporting_counts,
+-        protected: protected_seed_count,
+-        rescue,
+-    } = prepared;
++    let reads = prepared.reads;
++    let contigs = prepared.contigs;
++    let supporting_counts = prepared.support;
++    let protected_seed_count = prepared.protected;
++    let rescue = prepared.rescue;
+     let (mut contigs, audit) = if audit_path.is_some() {
+         select_supported_contigs_with_kmers(
+             contigs,
+@@ -42,13 +41,17 @@ pub(super) fn write(
+         // otherwise withhold the rescue to avoid losing distinct evidence.
+         append_preserving_diversity(&mut contigs, rescue, max, protected_seed_count);
+     }
+-    let count = super::write_results::write(out, &contigs, &reads, standard, skip_matching_seeds)?;
++    let count = super::write_results::write(
++        out,
++        &contigs,
++        &reads,
++        standard,
++        skip_matching_seeds,
++        echo_seeds,
++    )?;
+     if let Some(path) = audit_path {
+         let count = write_snv_audit(&path, &audit, &contigs, &reads.seed_counts, canonical_kmer)?;
+-        eprintln!(
+-            "Ivanka separately observed {} unphased SNV alternatives",
+-            count
+-        );
++        eprintln!("Ivanka separately observed {count} unphased SNV alternatives");
+     }
+     Ok(count)
+ }
+diff --git a/src/assembler/run/mod.rs b/src/assembler/run/mod.rs
+index f3a108e5..dacca3ab 100644
+--- a/src/assembler/run/mod.rs
++++ b/src/assembler/run/mod.rs
+@@ -29,6 +29,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
+         standard,
+         prepared,
+         config.seeds.as_deref(),
++        config.seeds.as_deref().filter(|_| config.echo_seeds),
+     )?;
+     eprintln!(
+         "Ivanka wrote {} contigs in {:.1}s",
+diff --git a/src/assembler/run/write_results.rs b/src/assembler/run/write_results.rs
+index a948d3ff..be697e43 100644
+--- a/src/assembler/run/write_results.rs
++++ b/src/assembler/run/write_results.rs
+@@ -1,18 +1,19 @@
+ use super::{read_backed, write_fasta, Reads};
+-use std::fs::File;
++use std::fs::{File, OpenOptions};
+ use std::io::{self, BufWriter, Write};
+ 
+-/// The unconfigured MiCall invocation uses the entire read-backed pipeline.
+-/// Optional research CLI inputs retain the native multi-contig FASTA path.
++/// Seed echo is strictly opt-in; without the v2 flag this is the frozen path.
++/// Caller-supplied seeds are echoed, never reference-ranked or selected.
+ pub(super) fn write(
+     out: &str,
+     contigs: &[Vec<u8>],
+     reads: &Reads,
+     standard: bool,
+     skip_matching_seeds: Option<&str>,
++    echo_seeds: Option<&str>,
+ ) -> io::Result<usize> {
+-    if standard {
+-        read_backed::write(out, contigs, reads)
++    let mut count = if standard {
++        read_backed::write(out, contigs, reads)?
+     } else if let Some(path) = skip_matching_seeds.filter(|_| !reads.seqs.is_empty()) {
+         let keep = super::seed_duplicates::keep_indices(contigs, path)?;
+         let mut output = BufWriter::new(File::create(out)?);
+@@ -25,9 +26,27 @@ pub(super) fn write(
+             }
+         }
+         output.flush()?;
+-        Ok(keep.len())
++        keep.len()
+     } else {
+         write_fasta(out, contigs)?;
+-        Ok(contigs.len())
++        contigs.len()
++    };
++    if let Some(path) = echo_seeds {
++        count += append_seeds(out, path)?;
+     }
++    Ok(count)
++}
++
++fn append_seeds(out: &str, path: &str) -> io::Result<usize> {
++    let seeds = super::fasta_seeds(path)?;
++    let mut output = BufWriter::new(OpenOptions::new().append(true).open(out)?);
++    for (index, seq) in seeds.iter().enumerate() {
++        writeln!(output, ">seed_{} len={}", index + 1, seq.len())?;
++        for chunk in seq.chunks(80) {
++            output.write_all(chunk)?;
++            output.write_all(b"\n")?;
++        }
++    }
++    output.flush()?;
++    Ok(seeds.len())
+ }
+diff --git a/src/assembler/setup/cli/config.rs b/src/assembler/setup/cli/config.rs
+index e5eebef7..ef036bdd 100644
+--- a/src/assembler/setup/cli/config.rs
++++ b/src/assembler/setup/cli/config.rs
+@@ -8,4 +8,5 @@ pub(crate) struct Config {
+     pub(crate) max_pairs: Option<usize>,
+     pub(crate) seeds: Option<String>,
+     pub(crate) audit: Option<String>,
++    pub(crate) echo_seeds: bool,
+ }
+diff --git a/src/assembler/setup/cli/finish.rs b/src/assembler/setup/cli/finish.rs
+index 2afa5d68..0820b65c 100644
+--- a/src/assembler/setup/cli/finish.rs
++++ b/src/assembler/setup/cli/finish.rs
+@@ -14,6 +14,16 @@ impl Args {
+             &out,
+             self.snv_audit.as_deref(),
+         )?;
++        // Explicit caller-selected v2 contract: echo supplied seeds into the
++        // output only when requested. The frozen adapter never passes this flag.
++        let echo_seeds = match self.seeds_output.as_deref() {
++            None | Some("native") => false,
++            Some("seeds") => true,
++            Some(other) => return Err(format!("invalid --seeds-output: {other}")),
++        };
++        if echo_seeds && self.seeds.is_none() {
++            return Err("--seeds-output seeds requires --seeds".to_string());
++        }
+         Ok(Config {
+             reads1: self.a.ok_or("missing --reads1")?,
+             reads2: self.b.ok_or("missing --reads2")?,
+@@ -22,6 +32,7 @@ impl Args {
+             max_pairs: self.max_pairs,
+             seeds: self.seeds,
+             audit: self.snv_audit,
++            echo_seeds,
+         })
+     }
+ }
+diff --git a/src/assembler/setup/cli/help.rs b/src/assembler/setup/cli/help.rs
+index 709a2fbc..1995c37e 100644
+--- a/src/assembler/setup/cli/help.rs
++++ b/src/assembler/setup/cli/help.rs
+@@ -9,6 +9,8 @@ pub(super) fn show() {
+         "          --max-pairs N (default unlimited; use to bound memory)
+ ",
+         "          --seeds same-sample-reads.fasta
++",
++        "          --seeds-output native|seeds (v2 opt-in; default native)
+ ",
+         "          --unphased-snv-audit OUTPUT.tsv
+ ",
+diff --git a/src/assembler/setup/cli/mod.rs b/src/assembler/setup/cli/mod.rs
+index 55d088fe..adf0d883 100644
+--- a/src/assembler/setup/cli/mod.rs
++++ b/src/assembler/setup/cli/mod.rs
+@@ -23,6 +23,7 @@ pub(crate) fn parse() -> Result<Config, String> {
+             | "--max-contigs"
+             | "--max-pairs"
+             | "--seeds"
++            | "--seeds-output"
+             | "--unphased-snv-audit")
+                 if i + 1 < args.len() =>
+             {
+diff --git a/src/assembler/setup/cli/options.rs b/src/assembler/setup/cli/options.rs
+index c902a9c5..8ac2c93e 100644
+--- a/src/assembler/setup/cli/options.rs
++++ b/src/assembler/setup/cli/options.rs
+@@ -7,6 +7,7 @@ pub(super) struct Args {
+     pub(super) max_pairs: Option<usize>,
+     pub(super) seeds: Option<String>,
+     pub(super) snv_audit: Option<String>,
++    pub(super) seeds_output: Option<String>,
+ }
+ 
+ impl Args {
+@@ -19,6 +20,7 @@ impl Args {
+             "--max-pairs" => self.max_pairs = Some(value.parse().map_err(|_| "invalid max-pairs")?),
+             "--seeds" => self.seeds = Some(value.to_owned()),
+             "--unphased-snv-audit" => self.snv_audit = Some(value.to_owned()),
++            "--seeds-output" => self.seeds_output = Some(value.to_owned()),
+             _ => unreachable!("only recognized options reach the parser"),
+         }
+         Ok(())
+diff --git a/tests/contract/seeds/mod.rs b/tests/contract/seeds/mod.rs
+index 85c15197..98930e6f 100644
+--- a/tests/contract/seeds/mod.rs
++++ b/tests/contract/seeds/mod.rs
+@@ -3,4 +3,5 @@ mod contract;
+ mod duplicates;
+ mod errors;
+ mod golden;
++mod opt_in;
+ mod protection;
+diff --git a/tests/contract/seeds/opt_in.rs b/tests/contract/seeds/opt_in.rs
+new file mode 100644
+index 00000000..881dd053
+--- /dev/null
++++ b/tests/contract/seeds/opt_in.rs
+@@ -0,0 +1,56 @@
++use super::{fixture, Fixture};
++use std::path::PathBuf;
++
++fn dominant_seed(case: &Fixture) -> PathBuf {
++    let f = std::fs::read_to_string(fixture("a_expected.fa")).unwrap();
++    let rec = f.split('>').nth(1).unwrap();
++    let seq: String = rec.lines().skip(1).collect();
++    case.write("dominant.fa", format!(">d\n{seq}\n").as_bytes())
++}
++
++fn args<'a>(seed: &'a str, mode: &'a str) -> Vec<&'a str> {
++    vec![
++        "--max-contigs",
++        "1",
++        "--seeds",
++        seed,
++        "--seeds-output",
++        mode,
++    ]
++}
++
++fn output_sequences(output: &[u8]) -> Vec<String> {
++    String::from_utf8_lossy(output)
++        .split('>')
++        .skip(1)
++        .map(|rec| rec.lines().skip(1).collect())
++        .collect()
++}
++
++#[test]
++fn opt_in_seed_output_echoes_the_exact_seed_for_standalone_callers() {
++    let case = Fixture::new();
++    let s = dominant_seed(&case);
++    let r = case.run("a", &args(s.to_str().unwrap(), "seeds"));
++    assert!(r.status.success());
++    let source = std::fs::read_to_string(fixture("a_expected.fa")).unwrap();
++    let expected: String = source.split('>').nth(1).unwrap().lines().skip(1).collect();
++    assert!(output_sequences(&case.output()).contains(&expected));
++}
++
++#[test]
++fn native_seed_output_keeps_the_frozen_empty_result() {
++    let case = Fixture::new();
++    let s = dominant_seed(&case);
++    let r = case.run("a", &args(s.to_str().unwrap(), "native"));
++    assert!(r.status.success());
++    assert!(case.output().is_empty());
++}
++
++#[test]
++fn seed_output_mode_requires_seeds() {
++    let case = Fixture::new();
++    let r = case.run("a", &["--seeds-output", "seeds"]);
++    assert!(!r.status.success());
++    assert!(String::from_utf8_lossy(&r.stderr).contains("requires --seeds"));
++}
