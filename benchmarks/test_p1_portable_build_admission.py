@@ -58,23 +58,16 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             admission.candidate_row(self.plan, source_commit="2" * 64)
 
-    def test_readiness_detects_disk_shortfall_without_touching_live_state(self):
-        class Usage:
-            def __init__(self, free):
-                self.free = free
-
-        short = admission.readiness(
-            plan=self.plan, disk_usage_fn=lambda _p: Usage(29 * 1024 ** 3))
-        self.assertFalse(short["disk"]["operator_ready"])
-        self.assertEqual(short["disk"]["operator_floor_bytes"],
-                         35 * 1024 ** 3)
+    def test_readiness_ignores_disk_shortfall_intent_018(self):
+        # Founder Intent 018: disk shortfall does not gate readiness.
+        short = admission.readiness(plan=self.plan, disk_usage_fn=lambda _p: (_ for _ in ()).throw(OSError("statvfs")))
+        self.assertTrue(short["disk"]["operator_ready"])
+        self.assertEqual(short["disk"]["admission_removed_by"], "founder-intent-018")
         self.assertTrue(short["portable_binary"]["sha256"] ==
                         self.row["portable_binary_sha256"])
         self.assertIn("BLOCKED", short["launch"])
-        ready = admission.readiness(
-            plan=self.plan, disk_usage_fn=lambda _p: Usage(36 * 1024 ** 3))
+        ready = admission.readiness(plan=self.plan)
         self.assertTrue(ready["disk"]["operator_ready"])
-        self.assertEqual(ready["build_executed"], None)
 
     def test_stage_context_copies_only_portable_bytes(self):
         out = self.root / "namespace"

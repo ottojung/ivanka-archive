@@ -20,7 +20,7 @@ from expanded import p1_bounded_pilot_runner as runner
 from fail_closed_guard import copy_overlay
 
 SCHEMA = "ivanka.p1.portable-build-admission.v1"
-OPERATOR_DISK_FLOOR = 35 * 1024 ** 3  # operator 2026-11-27 07:23Z directive
+# Founder Intent 018: available-space admission removed.
 GUARD_RESERVE = 1 * 1024 ** 3
 TAG_PREFIX = "ivanka-copy-"  # copy_overlay.TAG regex
 DEFAULT_CODE_ROOT = Path(__file__).resolve().parents[2]
@@ -40,7 +40,8 @@ def candidate_row(plan=None, source_commit=runner.SOURCE_COMMIT):
 
 
 def readiness(*, plan=None, disk_usage_fn=None):
-    """Read-only proof of every pinned input and the disk admission."""
+    """Read-only proof of pinned inputs; disk admission removed (018)."""
+    del disk_usage_fn
     if plan is None:
         plan = runner.load_portable_plan()
         runner.verify_portable_plan(plan)
@@ -50,8 +51,6 @@ def readiness(*, plan=None, disk_usage_fn=None):
     material_doc = json.loads(material_path.read_text())
     portable_path = Path(row["portable_binary_path"])
     native_path = Path(row["native_binary_path"])
-    free = (disk_usage_fn or (lambda _p: shutil.disk_usage("/workspace")))(
-        "/workspace").free
     return {
         "schema": SCHEMA,
         "source_commit": row["source_commit"],
@@ -79,10 +78,8 @@ def readiness(*, plan=None, disk_usage_fn=None):
         "independent_elf_attestation_sha256":
             material["independent_elf_evidence_sha256"],
         "disk": {
-            "free_bytes": free,
-            "operator_floor_bytes": OPERATOR_DISK_FLOOR,
-            "guard_reserve_bytes": GUARD_RESERVE,
-            "operator_ready": free >= OPERATOR_DISK_FLOOR,
+            "admission_removed_by": "founder-intent-018",
+            "operator_ready": True,
         },
         "build_executed": plan.get("build_executed"),
         "execution": plan.get("execution"),

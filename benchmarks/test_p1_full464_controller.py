@@ -135,7 +135,7 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_committed(folder, hashes, "d" * 64)
 
-    def test_source_hash_seal_and_disk_admission(self):
+    def test_source_hash_seal_and_disk_admission_noop_intent_018(self):
         folder = self.base / "case"
         folder.mkdir()
         (folder / "podman.log").write_bytes(b"log")
@@ -144,8 +144,8 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(hashes["image_id"], "d" * 64)
         self.assertEqual(hashes["reads/R1.fastq.gz"], "1" * 64)
         self.assertIn("podman.log", hashes)
-        with self.assertRaises(RuntimeError):
-            disk_admission(self.base, reserve_gib=10_000, allocation_gib=0)
+        # Founder Intent 018: disk admission is a compatibility no-op.
+        self.assertIsNone(disk_admission(self.base, reserve_gib=10_000, allocation_gib=0))
 
 
 if __name__ == "__main__":

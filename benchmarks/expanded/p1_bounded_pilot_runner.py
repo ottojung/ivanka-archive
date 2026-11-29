@@ -92,7 +92,7 @@ PINS_V2 = {
 # reservation, i.e. >= 33 GiB free on the shared workspace before any arm.
 PILOT_RESERVE_GIB = 32
 PILOT_RESERVATION_GIB = 1
-PILOT_REQUIRED_FREE_BYTES = (PILOT_RESERVE_GIB + PILOT_RESERVATION_GIB) * 1024 ** 3
+# Founder Intent 018: no available-space admission gate.
 
 # ACTUAL shared PX worker boundary. A pilot-private lock or lease root cannot
 # exclude a live PX arm: cross-campaign exclusion requires the real
@@ -268,18 +268,18 @@ AMBIENT_CONTAINER_SELECTORS = ("CONTAINERS_CONF", "CONTAINERS_STORAGE_CONF",
 
 # Prospective pin to the reviewed, MERGED PR536 guard. Deployment is a
 # separate operator action; this source pin must never imply readiness.
-REVIEWED_GUARD_HEAD = "091f56275ae823cb3291b81dbdf016fcf16c3ea0"
+REVIEWED_GUARD_HEAD = "405543b25b1a7893383ff4597873383db7ad853e"
 REVIEWED_GUARD_DIGESTS = {
     "natural_exit": ("fail_closed_guard/natural_exit.py",
                      "f7f6028273a5d7775b8d4ca6139e9659ca475a0aa36a3d12b1a736e429202cd6"),
     "watch": ("fail_closed_guard/watch.py",
-              "07356fc4b29e1e6bc5b11659048bc5437a70037a29dde197dd795540fd66da96"),
+              "9b9c837c508bc2f71416455419af00f7ca542e65f08f364483ba9b55f3a7585e"),
     "monitor": ("assembler_bench/exploratory_runtime/monitor.py",
-                "b0bbefa221ff092acf33021b0203f2b07a912c250fc0893e8fdd59dad642293c"),
+                "482310b98aaeace5d7cdc60b4be51cbf8ca6365787fb55ac2196af375bbd8734"),
     "p1_helper": ("fail_closed_guard/p1_helper.py",
-                  "b950ff947da8144271d8f4f0064fe72b4d6b1a492591e36610b942a553f21a27"),
+                  "6b50c7f226aa55389efa91104f18b38b23d0bd0d2d0bbf6b4f4e3545c4ffbf3a"),
     "p1_harness": ("fail_closed_guard/p1_harness.py",
-                   "c193ca79b23fc6f2190b92ae7ce70d46de582a3fd71d9c17d09c6b6704d185fb"),
+                   "5fbedb7c98ff6915575f706ecbb5074521ce14611b17885797f3cfb9f8994a0e"),
 }
 
 
@@ -306,13 +306,13 @@ COPY_OVERLAY_ADMISSION_MERGE = "165a86b38c0bc29b4f8e0281a39ca59b909a6563"
 COPY_OVERLAY_ADMISSION_PR_HEAD = "39317f021f4e5c00f5da859bcdcf755de4c6d353"
 COPY_OVERLAY_ADMISSION_DIGESTS = {
     "copy_overlay": ("fail_closed_guard/copy_overlay.py",
-                     "f59049e5c0a8dd3e042bd723ffbeb3caaba2af386b7158016bf160824300da31"),
+                     "4be078a0f7506f0c3d9a3293550cfbc79ba2cfe814d3c2f84c51844144be2e8e"),
     "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
                             "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
     "build": ("fail_closed_guard/build.py",
-              "edf6585f84f919db6d677e34a4597dc57e9dcc6d2d77ab06e81ee6c33c9c80dd"),
+              "c7dfaeb37b2c3c3c80b642d0e1482bebef73ad014acae00db4a5c23c532557ae"),
     "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
-                     "e00b83adfbf8356f2f92ce92ecd2226854a182d21a21e24ca87d35ed205b5369"),
+                     "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d"),
 }
 
 
@@ -1281,12 +1281,14 @@ def _physical_result(destination, record, image):
 def run_case(*, case_id, role, case_dir, destination, image, commit, timer,
              env, owner, lock_path, stop_path, lease_root, disk_path,
              watchdog_path, watchdog_graphroot, case_hashes=None,
-             watchdog_ready=None, watchdog_snapshot=None, disk_usage=None,
+             watchdog_ready=None, watchdog_snapshot=None,
              limit=MEMORY_BYTES, wall_seconds=WALL_CAP_SECONDS,
              deadline_utc=None, snapshot=None, clock=None, sleep=None,
              audit=None, bind_container=None, stop_cid_fn=None,
-             spawn_timeout=60, physical=False):
+             spawn_timeout=60, physical=False, disk_usage=None,
+             disk_reserve_bytes=None, **_legacy):
     """Run one bounded case under the shared guard's real-heartbeat lifecycle."""
+    del disk_usage, disk_reserve_bytes, _legacy
     case_dir = Path(case_dir)
     destination = Path(destination)
     manifest_data = json.loads((case_dir / "manifest.json").read_text())
@@ -1344,8 +1346,7 @@ def run_case(*, case_id, role, case_dir, destination, image, commit, timer,
             watchdog_ready=watchdog_ready, watchdog_path=watchdog_path,
             watchdog_graphroot=watchdog_graphroot,
             watchdog_snapshot=watchdog_snapshot,
-            disk_reserve_bytes=PILOT_RESERVE_GIB * 1024 ** 3,
-            disk_usage=disk_usage, limit=limit, wall_seconds=wall_seconds,
+            limit=limit, wall_seconds=wall_seconds,
             deadline_utc=deadline_utc, running=execution.running,
             measure=execution.measure, snapshot=snapshot, clock=clock,
             sleep=sleep, audit=audit, bind_container=bind_container,
@@ -1438,9 +1439,11 @@ def _public_diagnostics(dest):
 
 
 def prepare(args, *, image_inspect=None, image_manifest=None,
-            store_conf=None, disk_usage_fn=None, wall=None,
-            postbuild_receipt_sha256=None, copy_overlay_root=None):
+            store_conf=None, wall=None,
+            postbuild_receipt_sha256=None, copy_overlay_root=None,
+            disk_usage_fn=None, **_legacy):
     """Read-only gate evaluation and durable prepared manifest, no spawn."""
+    del disk_usage_fn, _legacy
     cases_manifest, cases_sha = load_case_manifest()
     image_doc, image_sha = load_image_manifest()
     selected = explicit_cases(cases_manifest)
@@ -1509,10 +1512,7 @@ def prepare(args, *, image_inspect=None, image_manifest=None,
         args.image, env=verified_env, inspect=image_inspect,
         graphroot=store["graphroot"], expected_sha=layer_expected_sha)
 
-    free = (disk_usage_fn or _disk_free)(args.disk_path)
-    if free < PILOT_REQUIRED_FREE_BYTES:
-        raise ValueError(
-            f"disk admission: {free} free < {PILOT_REQUIRED_FREE_BYTES} required")
+    # Founder Intent 018: no available-space admission gate.
 
     owner = args.owner or f"p1-pilot:{os.getpid()}"
     manifest = {
@@ -1539,12 +1539,7 @@ def prepare(args, *, image_inspect=None, image_manifest=None,
             "graphroot": store["graphroot"],
             "graphroot_source": "shared PX storage.conf (match by construction)",
         },
-        "disk_admission": {
-            "reserve_gib": PILOT_RESERVE_GIB,
-            "reservation_gib": PILOT_RESERVATION_GIB,
-            "required_free_bytes": PILOT_REQUIRED_FREE_BYTES,
-            "observed_free_bytes": int(free),
-        },
+        "disk_admission": {"gate": "removed_intent_018"},
         "limits": {
             "wall_seconds": WALL_CAP_SECONDS,
             "memory_bytes": MEMORY_BYTES,
@@ -1576,8 +1571,9 @@ def prepare(args, *, image_inspect=None, image_manifest=None,
 
 
 def _disk_free(path):
-    import shutil
-    return shutil.disk_usage(str(path)).free
+    """Founder Intent 018: no filesystem-capacity query."""
+    del path
+    return None
 
 
 def verify_pins(data, frozen_path, timer):
@@ -1600,13 +1596,14 @@ def load_case_hashes(data, frozen_path):
 
 def run(args, *, env=None, image_inspect=None, image_manifest=None,
         store_conf=None, watchdog_ready=None, watchdog_snapshot=None,
-        snapshot=None, clock=None, sleep=None, audit=None, disk_usage=None,
-        disk_usage_fn=None, bind_container=None, stop_cid_fn=None,
+        snapshot=None, clock=None, sleep=None, audit=None,
+        bind_container=None, stop_cid_fn=None,
         wall=None, live_watchdog_check=None, postbuild_receipt_sha256=None,
-        copy_overlay_root=None):
+        copy_overlay_root=None, disk_usage_fn=None, disk_usage=None, **_legacy):
+    del disk_usage_fn, disk_usage, _legacy
     manifest = prepare(args, image_inspect=image_inspect,
                        image_manifest=image_manifest, store_conf=store_conf,
-                       disk_usage_fn=disk_usage_fn, wall=wall,
+                       wall=wall,
                        postbuild_receipt_sha256=postbuild_receipt_sha256,
                        copy_overlay_root=copy_overlay_root)
     # --check must prove a LIVE, identity-bound watchdog, not merely a path.
@@ -1695,7 +1692,7 @@ def run(args, *, env=None, image_inspect=None, image_manifest=None,
             disk_path=str(args.disk_path), watchdog_path=args.watchdog_path,
             watchdog_graphroot=manifest["storage"]["graphroot"],
             case_hashes=hashes, watchdog_ready=watchdog_ready,
-            watchdog_snapshot=watchdog_snapshot, disk_usage=disk_usage,
+            watchdog_snapshot=watchdog_snapshot,
             snapshot=snapshot, clock=clock, sleep=sleep, audit=audit,
             bind_container=bind_container, stop_cid_fn=stop_cid_fn,
             physical=physical)
@@ -1705,11 +1702,7 @@ def run(args, *, env=None, image_inspect=None, image_manifest=None,
               row["result"]["status"], row["result"].get("error", ""), flush=True)
         if row["result"]["status"] != "success":
             break
-        # Physical canary runs last, after a fresh 32+1 GiB disk admission.
-        if physical:
-            free = (disk_usage_fn or _disk_free)(args.disk_path)
-            if free < PILOT_REQUIRED_FREE_BYTES:
-                raise ValueError("post-canary disk admission shortfall")
+        # Founder Intent 018: physical canary no longer gated on free space.
 
     summary.update(
         spawned=True,

@@ -142,7 +142,7 @@ class LiveFingerprintTests(unittest.TestCase):
         exp = w.default_expected()
         self.assertNotIn("WATCHDOG_CODE", exp)
         self.assertEqual(exp["watchdog_service_head"],
-                         "091f56275ae823cb3291b81dbdf016fcf16c3ea0")
+                         "405543b25b1a7893383ff4597873383db7ad853e")
         self.assertNotEqual(exp["watchdog_service_head"],
                             "f861f25b6e62e1266a498340e7d3cf9a09a9087f")
 
@@ -354,7 +354,7 @@ class LiveWatchdogCheckTests(unittest.TestCase):
 class ProspectiveGuardPinTests(unittest.TestCase):
     def test_reviewed_guard_head_pinned_source_only(self):
         proof = r.verify_guard_source_pins()
-        self.assertEqual(proof["head"], "091f56275ae823cb3291b81dbdf016fcf16c3ea0")
+        self.assertEqual(proof["head"], "405543b25b1a7893383ff4597873383db7ad853e")
         self.assertTrue(proof["prospective"])
         self.assertFalse(proof["deployed"])
         self.assertEqual(len(proof["digests"]), 5)
@@ -381,7 +381,7 @@ class CopyOverlayAdmissionPinTests(unittest.TestCase):
         self.assertFalse(proof["build_executed"])
         self.assertEqual(len(proof["digests"]), 4)
         self.assertEqual(proof["digests"]["watchdog_cli"],
-                         "e00b83adfbf8356f2f92ce92ecd2226854a182d21a21e24ca87d35ed205b5369")
+                         "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d")
 
     def test_mismatched_admission_source_refused(self):
         tmp = tempfile.TemporaryDirectory()
@@ -599,7 +599,7 @@ class PortableArtifactPlanTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         info = self._fixture(tmp.name)
         args = self._prepare_args(tmp.name, info)
-        run = lambda: r.prepare(args, disk_usage_fn=lambda p: 33 * 1024 ** 3,
+        run = lambda: r.prepare(args,
                                 copy_overlay_root=tmp.name)
         manifest = self._with_patches(self._prepare_patches(args), run)
         self.assertEqual(manifest["candidate_image"], "1" * 64)
@@ -610,10 +610,10 @@ class PortableArtifactPlanTests(unittest.TestCase):
 
         args_missing = self._prepare_args(tmp.name, None)
         with self.assertRaisesRegex(ValueError, "portable postbuild receipt required"):
-            r.prepare(args_missing, disk_usage_fn=lambda p: 33 * 1024 ** 3,
+            r.prepare(args_missing,
                       copy_overlay_root=tmp.name)
         with self.assertRaisesRegex(ValueError, "portable postbuild receipt required"):
-            r.run(args_missing, disk_usage_fn=lambda p: 33 * 1024 ** 3,
+            r.run(args_missing,
                   copy_overlay_root=tmp.name)
 
     def test_postbuild_receipt_requires_sha_pin(self):
@@ -622,7 +622,7 @@ class PortableArtifactPlanTests(unittest.TestCase):
         info = self._fixture(tmp.name)
         args = self._prepare_args(tmp.name, info, receipt_sha=None)
         args.portable_postbuild_receipt_sha256 = None
-        run = lambda: r.prepare(args, disk_usage_fn=lambda p: 33 * 1024 ** 3,
+        run = lambda: r.prepare(args,
                                 copy_overlay_root=tmp.name)
         with self.assertRaisesRegex(ValueError, "SHA pin required"):
             self._with_patches(self._prepare_patches(args), run)
@@ -630,7 +630,7 @@ class PortableArtifactPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "receipt pin mismatch"):
             self._with_patches(self._prepare_patches(args_wrong),
                                lambda: r.prepare(args_wrong,
-                                                 disk_usage_fn=lambda p: 33 * 1024 ** 3,
+                                                 
                                                  copy_overlay_root=tmp.name))
 
     def test_prepare_rejects_tampered_portable_postbuild_evidence(self):
@@ -665,7 +665,7 @@ class PortableArtifactPlanTests(unittest.TestCase):
             info = self._fixture(sub, **kwargs)
             args = self._prepare_args(str(sub), info)
             run = lambda a=args, s=str(sub): r.prepare(
-                a, disk_usage_fn=lambda p: 33 * 1024 ** 3, copy_overlay_root=s)
+                a, copy_overlay_root=s)
             with self.assertRaisesRegex(ValueError, pattern):
                 self._with_patches(self._prepare_patches(args), run)
 
@@ -745,7 +745,7 @@ class PortablePostbuildSeamTests(unittest.TestCase):
                                return_value={"CONTAINERS_STORAGE_CONF":
                                              r.SHARED_PX_BOUNDARY["storage_conf"]}):
             manifest = r.prepare(args, image_inspect=inspect,
-                                 disk_usage_fn=lambda p: 33 * 1024 ** 3,
+                                 
                                  copy_overlay_root=root)
 
         self.assertEqual(manifest["candidate_image"], image)

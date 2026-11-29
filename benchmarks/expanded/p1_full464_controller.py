@@ -251,12 +251,9 @@ def container_dead(container_name, env):
 
 
 def disk_admission(root, reserve_gib=RESERVE_GIB, allocation_gib=ADMISSION_GIB):
-    """Fail closed before a case starts; leave the reserve plus staged budget."""
-    free = shutil.disk_usage(str(root)).free
-    needed = (reserve_gib + allocation_gib) * 1024 ** 3
-    if free < needed:
-        raise RuntimeError(f"disk admission: {free} free < {needed} required")
-    return free
+    """Compatibility no-op: Founder Intent 018 removed free-space gating."""
+    del root, reserve_gib, allocation_gib
+    return None
 
 
 def load_frozen(frozen_path, expected_hash, cohort_hashes):
@@ -746,9 +743,7 @@ def run(args):
                     if process_pid:
                         peak = max(peak, rss_tree(process_pid, env))
                     elapsed = time.monotonic() - started
-                    if (peak > MEMORY_BYTES or elapsed > WALL_CAP_SECONDS
-                            or shutil.disk_usage(str(output.parent)).free
-                            < (RESERVE_GIB * 1024 ** 3)):
+                    if peak > MEMORY_BYTES or elapsed > WALL_CAP_SECONDS:
                         subprocess.run(["podman", "kill", name], env=env,
                                        capture_output=True, check=False)
                         process.wait(timeout=30)
@@ -842,8 +837,9 @@ def main(argv=None):
     parser.add_argument("--reserve-gib", type=int, default=RESERVE_GIB)
     parser.add_argument("--allocation-gib", type=int, default=ADMISSION_GIB)
     args = parser.parse_args(argv)
-    if (args.reserve_gib, args.allocation_gib, args.lock) != (RESERVE_GIB, ADMISSION_GIB, DEFAULT_LOCK):
-        parser.error("production disk and single-worker policy is fixed")
+    # --reserve-gib/--allocation-gib are legacy no-ops under Intent 018.
+    if args.lock != DEFAULT_LOCK:
+        parser.error("production single-worker lock policy is fixed")
     if args.limit is not None and not 1 <= args.limit <= 464:
         parser.error("invalid limit")
     result = run(args)

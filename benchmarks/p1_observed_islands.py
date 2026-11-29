@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import resource
-import shutil
 import time
 
 from contig_diversity import canonical_kmers, read_fasta
@@ -15,7 +14,6 @@ from p1_cross_context_triage import POSTHOC, pinned, require
 K = 31
 COMPLEMENT = str.maketrans("ACGT", "TGCA")
 FAMILIES = ("pcr_jackpot", "coverage_hole")
-MIN_DISK = 33 * 1024**3
 MIN_CGROUP_HEADROOM = 1024**3
 MAX_AS = 256 * 1024**2
 
@@ -26,7 +24,7 @@ def digest(path):
 
 
 def guard():
-    require(shutil.disk_usage("/workspace").free >= MIN_DISK, "disk reserve")
+    # Founder Intent 018: no available-space gate. Memory headroom remains.
     cgroup = Path("/sys/fs/cgroup")
     limit = (cgroup / "memory.max").read_text().strip()
     current = int((cgroup / "memory.current").read_text())

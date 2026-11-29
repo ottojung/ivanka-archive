@@ -107,9 +107,7 @@ class DesignAndSourceTests(unittest.TestCase):
         self.assertEqual(runner.WALL_CAP_SECONDS, 2400)
         self.assertEqual(runner.MEMORY_BYTES, 4_000_000_000)
         self.assertEqual(runner.PODMAN_TIMEOUT_SECONDS, 2398)
-        self.assertEqual(runner.PILOT_RESERVE_GIB, 32)
-        self.assertEqual(runner.PILOT_RESERVATION_GIB, 1)
-        self.assertEqual(runner.PILOT_REQUIRED_FREE_BYTES, 33 * 1024 ** 3)
+        # Founder Intent 018: no available-space admission gate.
 
     def test_shared_px_lock_lease_and_graphroot_defaults(self):
         self.assertEqual(runner.DEFAULT_LOCK,
@@ -430,7 +428,7 @@ class RunCaseTests(unittest.TestCase):
             self._run_case()
         self.assertEqual(captured["limit"], MEMORY_BYTES)
         self.assertEqual(captured["wall_seconds"], WALL_CAP_SECONDS)
-        self.assertEqual(captured["disk_reserve_bytes"], 32 * 1024 ** 3)
+        # Founder Intent 018: no disk_reserve_bytes passed to guard.
         self.assertNotIn("heartbeat", captured)
         self.assertEqual(captured["watchdog_graphroot"], "/workspace/px/store")
 
@@ -544,8 +542,7 @@ class PrepareTests(unittest.TestCase):
                          ["equal_strains-s000", "equal_strains-s002",
                           "equal_strains-s006", "equal_strains-s015"])
         self.assertEqual(len(manifest["design"]["control"]), 2)
-        self.assertEqual(manifest["disk_admission"]["required_free_bytes"],
-                         33 * 1024 ** 3)
+        self.assertEqual(manifest["disk_admission"]["gate"], "removed_intent_018")
         self.assertIn("NO-GO", manifest["guard_status"])
         self.assertFalse(manifest["truth_used_at_assembly_time"])
 
@@ -647,25 +644,7 @@ class PrepareTests(unittest.TestCase):
                 runner.prepare(args, image_inspect=inspect,
                                copy_overlay_root=self.root)
 
-    def test_disk_shortfall_blocks_preparation(self):
-        args = self.args()
-        with mock.patch.object(runner, "verify_pins", return_value=True), \
-             mock.patch.object(runner, "pinned_podman_env",
-                               return_value={"CONTAINERS_STORAGE_CONF": "/pinned"}), \
-             mock.patch.object(runner, "verify_px_store_binding",
-                               return_value={"graphroot": "/workspace/px/store",
-                                             "storage_conf": str(self.root / "storage.conf")}), \
-             mock.patch.object(runner, "verify_shared_px_boundary",
-                               return_value={"shared": True}), \
-             mock.patch.object(runner, "verify_image_contract", return_value={}), \
-             mock.patch.object(runner, "verify_image_layer_contract",
-                               return_value={"verified": True}), \
-             mock.patch.object(runner, "_disk_free", return_value=32 * 1024 ** 3):
-            with self.assertRaises(ValueError):
-                runner.prepare(args, disk_usage_fn=lambda p: 32 * 1024 ** 3)
 
-
-class PhysicalCanaryTests(unittest.TestCase):
     def test_staging_keeps_truth_out_and_pins_reads(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
