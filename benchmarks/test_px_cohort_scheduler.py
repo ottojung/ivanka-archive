@@ -453,13 +453,9 @@ class PlannerTests(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
         with patch("assembler_bench.exploratory_space.available",
-                   return_value=100 * 1024**3):
+                   side_effect=OSError("statvfs unavailable")):
             decision = sched.admit_arm(registry, baseline, root, 1024**3)
         self.assertEqual(decision["admitted_reservation_bytes"], 1024**3)
-        with (patch("assembler_bench.exploratory_space.available",
-                    return_value=0),
-              self.assertRaisesRegex(ValueError, "disk budget|workspace reserve")):
-            sched.admit_arm(registry, baseline, root, 1024**3)
         with self.assertRaisesRegex(ValueError, "reservation"):
             sched.admit_arm(registry, baseline, root, 8 * 1024**3)
 

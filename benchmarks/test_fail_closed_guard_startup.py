@@ -101,24 +101,22 @@ class StartupBindingTests(unittest.TestCase):
         self.assertTrue(all(0 < value <= 0.25 for value in clock.sleeps))
         self.assertLess(clock(), self.config["wall_seconds"])
 
-    def test_startup_wait_observes_disk_and_counts_against_deadline(self):
+    def test_startup_wait_counts_against_deadline_without_disk_query(self):
         clock = Clock()
-        disk_calls = []
         config = dict(self.config, wall_seconds=1)
 
-        def measure(*args):
-            disk_calls.append(clock())
-            return {"incremental_bytes": 0}
+        def forbidden(*args):
+            raise AssertionError("capacity must not gate startup")
 
         with patch.object(binding, "inspect_pid", return_value=9), \
                 patch.object(monitor.proc, "snapshot", return_value={9: rec(9, 0, 1)}):
             with self.assertRaises(GuardExceeded) as caught:
                 monitor.watch_pilot(
                     Proc(), config, cidfile=self.cidfile, env={}, interval=0.25,
-                    clock=clock, sleep=clock.sleep, measure=measure,
+                    clock=clock, sleep=clock.sleep, measure=forbidden,
                     stop=lambda cid: {"cid": cid})
         self.assertEqual(caught.exception.reason, "binding_unavailable")
-        self.assertEqual(len(disk_calls), len(clock.sleeps))
+        self.assertTrue(clock.sleeps)
         self.assertLessEqual(clock(), 1)
         self.assertFalse(self.cidfile.exists())
 
@@ -399,47 +397,28 @@ class DiskAccountingTests(unittest.TestCase):
                        "baseline": {}, "root": ".", "image_store": ".",
                        "workspace": "."}
 
-    def measure(self, config, margin, measure):
-        from assembler_bench.exploratory_runtime.monitor import _disk
-        return _disk(config, margin, measure)
+    def test_monitor_has_no_disk_metering_path(self):
+        import assembler_bench.exploratory_runtime.monitor as monitored
+        self.assertFalse(hasattr(monitored, "_disk"))
+        self.assertIs(monitored._measured(), True)
 
-    def test_transient_enoent_is_retried_without_inventing_zero_bytes(self):
-        calls = [0]
+    def test_capacity_probe_raising_does_not_gate_monitor(self):
+        import os
+        import assembler_bench.exploratory_runtime.monitor as monitored
 
-        def measure(*args):
-            calls[0] += 1
-            if calls[0] < 3:
-                raise FileNotFoundError("layer path temporarily absent")
-            return {"incremental_bytes": 500}
+        class Live:
+            pid = 123
+            count = 0
 
-        # Startup binding and the watcher both observe disk through _disk; a
-        # transient absence must not be cached as a zero-byte admission.
-        self.assertEqual(self.measure(self.config, 1024**3, measure),
-                         {"incremental_bytes": 500})
-        self.assertEqual(calls[0], 3)
+            def poll(self):
+                self.count += 1
+                return 0 if self.count > 1 else None
 
-    def test_persistent_enoent_fails_closed(self):
-        def measure(*args):
-            raise FileNotFoundError("store unavailable")
-
-        with self.assertRaises(GuardExceeded) as caught:
-            self.measure(self.config, 1024**3, measure)
-        self.assertEqual(caught.exception.reason, "measurement_unavailable")
-
-    def test_large_incremental_usage_has_no_project_ceiling(self):
-        def measure(*args):
-            return {"incremental_bytes": 200 * 1024**3}
-
-        self.assertEqual(self.measure(self.config, 1024**3, measure),
-                         {"incremental_bytes": 200 * 1024**3})
-
-    def test_reserve_breach_fails_closed_with_disk_limit(self):
-        def measure(*args):
-            raise ValueError("exploration would breach the workspace reserve")
-
-        with self.assertRaises(GuardExceeded) as caught:
-            self.measure(self.config, 1024**3, measure)
-        self.assertEqual(caught.exception.reason, "disk_limit")
+        with patch.object(os, "statvfs", side_effect=OSError("statvfs blocked")):
+            watched = monitored.watch(
+                Live(), dict(self.config, wall_seconds=10),
+                rss=lambda pid: 0, clock=lambda: 0, sleep=lambda s: None)
+        self.assertEqual(watched, 0)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
-"""Storage admission is conservative and requires source-pinned scope."""
+"""Storage admission binds source scope without ever querying free bytes."""
 import copy
+import os
 import subprocess
 import tempfile
 import unittest
@@ -35,14 +36,10 @@ class TestExploratorySpace(unittest.TestCase):
         for p in (self.store, self.work, self.exp):
             p.mkdir()
         self.r["policy"]["dedicated_image_store_root"] = str(self.store.resolve())
-        self.large = 100 * 1024**3
-        with patch("assembler_bench.exploratory_space.available", return_value=self.large):
-            self.base = initial(self.exp, self.store, self.work, self.r)
+        self.base = initial(self.exp, self.store, self.work, self.r)
 
-    def check(self, reserve, free=None):
-        with patch("assembler_bench.exploratory_space.available",
-                   return_value=self.large if free is None else free):
-            return admit(self.r, self.base, self.exp, self.store, self.work, reserve)
+    def check(self, reserve):
+        return admit(self.r, self.base, self.exp, self.store, self.work, reserve)
 
     def test_rootless_overlay_uses_podman_userns_not_partial_host_du(self):
         expected = ["podman", "unshare", "du", "-sxB1", "--",
@@ -207,30 +204,37 @@ class TestExploratorySpace(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
 
     def test_reserve_check_never_scans_oci_or_project_tree(self):
-        with (patch("assembler_bench.exploratory_space.available",
-                    return_value=33 * 1024**3),
-              patch("assembler_bench.exploratory_space.allocated",
-                    side_effect=AssertionError("recursive usage scan")) as scan):
+        with patch("assembler_bench.exploratory_space.allocated",
+                   side_effect=AssertionError("recursive usage scan")) as scan:
             result = admit_reserve(self.r, self.base, self.exp, self.store,
                                    self.work, 1024**3)
-            self.assertEqual(result, {"free_bytes": 33 * 1024**3,
-                                      "admitted_reservation_bytes": 1024**3})
+            self.assertEqual(result,
+                             {"admitted_reservation_bytes": 1024**3})
             scan.assert_not_called()
-        with (patch("assembler_bench.exploratory_space.available",
-                    return_value=33 * 1024**3 - 1),
-              self.assertRaisesRegex(ValueError, "workspace reserve")):
-            admit_reserve(self.r, self.base, self.exp, self.store,
-                          self.work, 1024**3)
 
-    def test_reserve_check_missing_path_and_statvfs_error_fail_closed(self):
+    def test_admission_never_queries_statvfs(self):
+        with patch.object(os, "statvfs",
+                          side_effect=AssertionError("free-space query")):
+            self.assertEqual(
+                admit_reserve(self.r, self.base, self.exp, self.store,
+                              self.work, 1024**3),
+                {"admitted_reservation_bytes": 1024**3})
+            self.check(21 * 1024**3)
+
+    def test_statvfs_raising_does_not_block_admission(self):
+        with patch.object(os, "statvfs", side_effect=OSError("ENOSPC probe")):
+            self.assertEqual(
+                admit_reserve(self.r, self.base, self.exp, self.store,
+                              self.work, 1024**3),
+                {"admitted_reservation_bytes": 1024**3})
+            result = self.check(1024)
+            self.assertIn("incremental_bytes", result)
+            self.assertIsInstance(result["incremental_bytes"], int)
+            initial(self.exp, self.store, self.work, self.r)
+
+    def test_reserve_check_missing_path_fails_closed(self):
         self.store.rmdir()
         with self.assertRaisesRegex(ValueError, "missing measured directory"):
-            admit_reserve(self.r, self.base, self.exp, self.store,
-                          self.work, 1024**3)
-        self.store.mkdir()
-        with (patch("assembler_bench.exploratory_space.available",
-                    side_effect=OSError("statvfs unavailable")),
-              self.assertRaisesRegex(OSError, "statvfs unavailable")):
             admit_reserve(self.r, self.base, self.exp, self.store,
                           self.work, 1024**3)
 
@@ -265,13 +269,8 @@ class TestExploratorySpace(unittest.TestCase):
         self.assertEqual(allocated_optional(px_temp_dir(self.exp)), 0)
 
     def test_large_arm_reservation_is_admitted_without_a_ceiling(self):
-        # 21 GiB was the old ceiling; only the 32 GiB shared reserve still binds.
-        result = self.check(21 * 1024**3)
-        self.assertEqual(result["admitted_reservation_bytes"], 21 * 1024**3)
-
-    def test_stop_when_free_space_too_low(self):
-        with self.assertRaisesRegex(ValueError, "reserve"):
-            self.check(3 * 1024**3, free=34 * 1024**3)
+        result = self.check(100 * 1024**3)
+        self.assertEqual(result["admitted_reservation_bytes"], 100 * 1024**3)
 
     def test_stop_when_another_worker_active(self):
         self.base["active_job"] = "pilot-skesa"
