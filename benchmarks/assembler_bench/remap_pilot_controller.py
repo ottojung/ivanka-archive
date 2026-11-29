@@ -578,6 +578,12 @@ def execute_case(pilot_case: PilotCase, *, plan: dict, preflight_result: dict,
             guard_receipt=run.get("guard_receipt"),
         )
     diagnostics = {}
+    # Forward the audited in-container timing identity into the receipt so a
+    # measured arm records provenance, not just an unbound wall number.
+    if isinstance(run.get("timing_origin"), str):
+        diagnostics["timing_origin"] = run["timing_origin"]
+    if isinstance(run.get("timing_sha256"), str):
+        diagnostics["timing_sha256"] = run["timing_sha256"]
     unavailable = list(remap_runner.NA_METRICS)
     score = None
     seconds = run.get("wall_seconds")
