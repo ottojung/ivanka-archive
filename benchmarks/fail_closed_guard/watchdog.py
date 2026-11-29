@@ -160,7 +160,8 @@ def bound_from_lease(root, worker, env):
     state = current.get("state")
     if state in lease.CLOSED:
         return {"state": "released", "cid": current.get("cid")}
-    if state == "active" and current.get("mode") == "copy_overlay":
+    if state == "active" and current.get("mode") in ("copy_overlay", "build"):
+        mode = current["mode"]
         start = current.get("at_utc")
         if not isinstance(start, (int, float)) or not math.isfinite(start):
             raise GuardExceeded("invalid_lease")
@@ -168,18 +169,20 @@ def bound_from_lease(root, worker, env):
         finger = current.get("fingerprint")
         if (isinstance(pid, int) and pid > 0 and pgid == pid
                 and isinstance(finger, (list, tuple)) and len(finger) >= 2):
-            return {"state": "bound_group", "mode": "copy_overlay",
-                    "pid": pid, "pgid": pgid, "fingerprint": finger,
-                    "stable": len(finger) == 2,
-                    "plan_sha256": current.get("plan_sha256"),
-                    "graphroot": current.get("graphroot"),
-                    "baseline_ids": current.get("baseline_ids") or [],
-                    "base_image": current.get("base_image"),
-                    "base_layers": current.get("base_layers") or [],
-                    "durable_start": start}
+            bound = {"state": "bound_group", "mode": mode,
+                     "pid": pid, "pgid": pgid, "fingerprint": finger,
+                     "stable": len(finger) == 2,
+                     "graphroot": current.get("graphroot"),
+                     "durable_start": start}
+            if mode == "copy_overlay":
+                bound.update({"plan_sha256": current.get("plan_sha256"),
+                              "baseline_ids": current.get("baseline_ids") or [],
+                              "base_image": current.get("base_image"),
+                              "base_layers": current.get("base_layers") or []})
+            return bound
         # A crash before the post-spawn group bind owns no process yet; the
         # active lease still blocks admission until an owner reconciles it.
-        return {"state": "pending_group", "mode": "copy_overlay",
+        return {"state": "pending_group", "mode": mode,
                 "durable_start": start}
     if state != "active" or current.get("mode") != "pilot":
         return {"state": "unsupported"}
@@ -345,21 +348,22 @@ def verify_group_bound(bound, table):
     if pgid != bound["pgid"] or bound["pgid"] != bound["pid"]:
         raise GuardExceeded("identity_lost")
     # The bound leader must remain a genuinely observed live process. A
-    # proven-exited exception is only for short-lived members of a COPY-only
-    # build tree; it may never excuse an unreadable or dead group leader.
+    # A proven-exited exception is only for short-lived members of a
+    # process-group build (COPY-only or generic); it may never excuse an
+    # unreadable or dead group leader.
     if (record.get("pid") != pid or record.get("rss") is None
             or record.get("state") in proc.EXIT_STATES):
         raise GuardExceeded("measurement_unavailable")
     members = {member for member, item in table.items()
                if item.get("pgid") == pgid}
     members.update(tree.descendants(table, pid))
-    # Build-only launcher trees may contain a child that exited between the
-    # stat and status reads. tree.rss_bytes skips only records with two stat
-    # reads proving the same PID starttime and a Z/X/x exit; every live
-    # unreadable observation still fails closed. Container pilots keep the
-    # strict path because their bound state is not a COPY-only build group.
+    # Process-group build trees (COPY-only or generic) may contain a child
+    # that exited between stat and status reads. tree.rss_bytes skips only
+    # records with two stat reads proving the same PID starttime and a Z/X/x
+    # exit; every live unreadable observation still fails closed. Pilots keep
+    # the strict path because they are not build-mode process groups.
     build_only = (bound.get("state") == "bound_group"
-                  and bound.get("mode") == "copy_overlay")
+                  and bound.get("mode") in ("copy_overlay", "build"))
     return {"pid": pid, "pgid": pgid,
             "rss": tree.rss_bytes(table, members, allow_exited=build_only),
             "members": len(members),

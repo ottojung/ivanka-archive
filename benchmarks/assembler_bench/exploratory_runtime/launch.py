@@ -74,18 +74,17 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
                      "peak_rss": None, "argv_sha256":
                      hashlib.sha256(repr(argv).encode()).hexdigest()}
             if mode == "build":
-                # Bind the launcher after spawn; a very short build may exit
-                # before its snapshot is readable, in which case bare-PID
-                # liveness is recorded and still fails closed on ambiguity.
+                # Generic guarded build: bind the exact session leader and its
+                # process group before any work is admitted. An unreadable or
+                # ambiguous launcher identity is never downgraded to a bare
+                # PID; the process is reaped and admission fails closed.
                 try:
                     observed = process_snapshot.snapshot().get(proc.pid)
-                    fingerprint = None
-                    if observed is not None:
-                        try:
-                            fingerprint = identity.bind(observed)
-                        except GuardExceeded:
-                            pass
-                    lease.bind(root, ident, proc.pid, fingerprint)
+                    if observed is None:
+                        raise GuardExceeded("binding_unavailable")
+                    fingerprint = identity.bind(observed)
+                    lease.bind_group(root, ident, proc.pid, proc.pid,
+                                     fingerprint, mode="build", owner=ident)
                 except Exception:
                     group(proc)
                     raise

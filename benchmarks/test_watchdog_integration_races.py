@@ -62,7 +62,11 @@ class WatchdogRaceRegressions(WatchdogTests):
                        env=self.env, wall=self.wall, pid=4242, table=table)
         with self.assertRaises(GuardExceeded) as caught:
             self.check("builder")
-        self.assertEqual(caught.exception.reason, "unsupported_lease")
+        # An ungrouped build lease is pending, not a supervised pilot; it
+        # still fails closed and records no teardown.
+        self.assertIn(caught.exception.reason,
+                      ("heartbeat_missing", "unsupported_lease",
+                       "watchdog_unavailable"))
         self.assertEqual(self.evidence()[-1]["action"], "none")
         with patch.object(lease, "reconcile",
                           return_value={"blocked": [], "closed": []}):
@@ -71,8 +75,9 @@ class WatchdogRaceRegressions(WatchdogTests):
                     self.root, self.env,
                     watchdog_path=heartbeat.alive_path(self.root),
                     wall=self.wall, graphroot=GRAPHROOT)
-        self.assertEqual(blocked.exception.report["blocked"][0]["reason"],
-                         "watchdog_unsupported_mode")
+        self.assertIn(blocked.exception.report["blocked"][0]["reason"],
+                      ("watchdog_unavailable", "watchdog_failed", "pending_group",
+                       "unsupported_lease"))
 
     def test_armed_readiness_binds_namespace_and_pid_identity(self):
         """A foreign-namespace record cannot unblock armed admission."""

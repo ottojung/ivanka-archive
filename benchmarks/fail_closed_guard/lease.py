@@ -146,10 +146,10 @@ def bind(root, ident, pid, fingerprint=None, *, owner=None):
 
 
 def bind_group(root, ident, pid, pgid, fingerprint, *, owner=None,
-               plan_sha256=None, graphroot=None, helper=False,
-               baseline_ids=None, base_image=None, base_layers=None,
-               storage_conf_sha256=None):
-    """Bind the exact session leader and process group of a COPY-only build."""
+               mode="copy_overlay", plan_sha256=None, graphroot=None,
+               helper=False, baseline_ids=None, base_image=None,
+               base_layers=None, storage_conf_sha256=None):
+    """Bind the exact session leader and process group of a process-group build."""
     pid, pgid = int(pid), int(pgid)
     if pid <= 0 or pgid != pid or not isinstance(fingerprint, (list, tuple)) \
             or len(fingerprint) < 2:
@@ -157,7 +157,7 @@ def bind_group(root, ident, pid, pgid, fingerprint, *, owner=None,
     start = acquisition_start(root, ident)
     event = {"schema": SCHEMA, "lease": str(ident),
              "owner": str(owner or ident), "state": "active",
-             "mode": "copy_overlay", "cid": None, "cidfile": None,
+             "mode": mode, "cid": None, "cidfile": None,
              "pid": pid, "pgid": pgid, "fingerprint": list(fingerprint),
              "plan_sha256": plan_sha256, "graphroot": str(graphroot),
              "helper": bool(helper),
