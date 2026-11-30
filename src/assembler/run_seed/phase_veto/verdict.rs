@@ -27,7 +27,7 @@ pub(super) fn evaluate(
         for (idxs, out) in fresh.chunks(chunk).zip(results.chunks_mut(chunk)) {
             scope.spawn(move || {
                 for (k, &i) in idxs.iter().enumerate() {
-                    out[k] = detect::incompatible(&seqs[i], reads, &ev.preps, &ev.sigs);
+                    out[k] = detect::incompatible(&seqs[i], reads, ev.quals, &ev.sigs);
                 }
             });
         }

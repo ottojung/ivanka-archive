@@ -3,7 +3,7 @@ use super::record;
 
 pub(crate) fn unsupported_pair(
     seq: &[u8],
-    calls: &[Vec<(usize, u8)>],
+    calls: impl IntoIterator<Item = impl AsRef<[(usize, u8)]>>,
     sigs: &[u32],
     var: &[usize],
     max_span: usize,
@@ -34,8 +34,8 @@ pub(crate) fn unsupported_pair(
             ids: &mut ids,
             counts: &mut counts,
         };
-        for (g, group) in calls.iter().enumerate() {
-            rec.record(group, sigs[g]);
+        for (g, group) in calls.into_iter().enumerate() {
+            rec.record(group.as_ref(), sigs[g]);
         }
     }
     for i in 0..nv {

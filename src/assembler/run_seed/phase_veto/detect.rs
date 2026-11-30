@@ -1,11 +1,9 @@
-use super::evidence::Prep;
 use super::scan::{observations, unsupported_pair};
 
-pub(super) fn incompatible(seq: &[u8], reads: &[Vec<u8>], preps: &[Prep], sigs: &[u32]) -> bool {
-    let calls = observations(seq, reads, preps);
+pub(super) fn incompatible(seq: &[u8], reads: &[Vec<u8>], quals: &[Vec<u8>], sigs: &[u32]) -> bool {
     let mut counts = vec![[0usize; 4]; seq.len() + 1];
-    for group in &calls {
-        for &(pos, b) in group {
+    for group in observations(seq, reads, quals) {
+        for (pos, b) in group {
             let i = match b {
                 b'A' => 0,
                 b'C' => 1,
@@ -32,5 +30,5 @@ pub(super) fn incompatible(seq: &[u8], reads: &[Vec<u8>], preps: &[Prep], sigs: 
     }
     let longest = reads.iter().map(Vec::len).max().unwrap_or(0);
     let max_span = longest.saturating_mul(2).saturating_add(200).min(750);
-    unsupported_pair(seq, &calls, sigs, &var, max_span)
+    unsupported_pair(seq, observations(seq, reads, quals), sigs, &var, max_span)
 }
