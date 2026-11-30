@@ -1,7 +1,11 @@
 //! Optional MiCall adapter contract: already-emitted G2P seeds are not
 //! emitted again by the assembler. No external references are consulted.
-use super::{fasta_seeds, rc};
-use std::collections::HashSet;
+use super::{canonical_kmer, fasta_seeds, rc};
+use std::collections::{HashMap, HashSet};
+mod shadow;
+mod shadow_counts;
+#[cfg(test)]
+mod shadow_test;
 use std::io;
 
 fn canonical(seq: &[u8]) -> Vec<u8> {
@@ -14,15 +18,23 @@ fn canonical(seq: &[u8]) -> Vec<u8> {
 }
 
 /// Retain only native paths not already carried by caller-supplied seeds.
-pub(super) fn keep_indices(contigs: &[Vec<u8>], path: &str) -> io::Result<Vec<usize>> {
-    let supplied = fasta_seeds(path)?
-        .into_iter()
-        .map(|seq| canonical(&seq))
+pub(super) fn keep_indices(
+    contigs: &[Vec<u8>],
+    path: &str,
+    counts: &HashMap<u64, u32>,
+) -> io::Result<Vec<usize>> {
+    let seeds = fasta_seeds(path)?;
+    let supplied = seeds
+        .iter()
+        .map(|seq| canonical(seq))
         .collect::<HashSet<_>>();
     let kept = contigs
         .iter()
         .enumerate()
-        .filter_map(|(index, seq)| (!supplied.contains(&canonical(seq))).then_some(index))
+        .filter_map(|(index, seq)| {
+            (!supplied.contains(&canonical(seq)) && !shadow::low_abundance(seq, &seeds, counts))
+                .then_some(index)
+        })
         .collect::<Vec<_>>();
     eprintln!(
         "IVANKA_NATIVE_SUPPLIED_SEED_DUPLICATES removed={} remaining={}",

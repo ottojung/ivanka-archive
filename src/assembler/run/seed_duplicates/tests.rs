@@ -25,7 +25,7 @@ fn remove_exact_seed_copies_but_retain_distinct_native_haplotypes() {
     )
     .unwrap();
     let contigs = vec![seed.to_vec(), distinct.to_vec(), rc(seed)];
-    let kept = keep_indices(&contigs, path.to_str().unwrap()).unwrap();
+    let kept = keep_indices(&contigs, path.to_str().unwrap(), &Default::default()).unwrap();
     std::fs::remove_file(path).unwrap();
     assert_eq!(
         kept,

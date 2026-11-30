@@ -14,7 +14,7 @@ pub(super) fn write(
     if standard {
         read_backed::write(out, contigs, reads)
     } else if let Some(path) = skip_matching_seeds.filter(|_| !reads.seqs.is_empty()) {
-        let keep = super::seed_duplicates::keep_indices(contigs, path)?;
+        let keep = super::seed_duplicates::keep_indices(contigs, path, &reads.seed_counts)?;
         let mut output = BufWriter::new(File::create(out)?);
         for &i in &keep {
             let seq = &contigs[i];
