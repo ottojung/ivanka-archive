@@ -18,3 +18,7 @@ fn low_frequency_shadow_requires_local_matched_read_evidence() {
     assert!(!shadow::low_abundance(&alt, &seeds, &counts));
     assert!(!shadow::low_abundance(&alt, &[seed.clone(), seed], &counts));
 }
+
+#[cfg(test)]
+use super::{canonical_kmer, rc, shadow, HashMap};
+mod multi;

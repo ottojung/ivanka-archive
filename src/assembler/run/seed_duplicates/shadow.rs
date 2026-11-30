@@ -1,4 +1,5 @@
 use super::{rc, shadow_counts::rare, HashMap};
+mod multi;
 
 /// A single-base shadow must have a unique, ungapped, contained placement.
 /// Repeated anchors or a second substitution are deliberately inconclusive.
@@ -26,8 +27,11 @@ fn placement(seq: &[u8], seed: &[u8]) -> Option<(usize, usize)> {
 }
 
 pub(super) fn low_abundance(seq: &[u8], seeds: &[Vec<u8>], counts: &HashMap<u64, u32>) -> bool {
-    // Multiple supplied haplotypes make this conservative test inconclusive.
-    let [seed] = seeds else { return false };
+    // Preserve the original single-seed rule. With several seeds, require
+    // a unique anchored placement across every seed and both orientations.
+    let [seed] = seeds else {
+        return multi::unique_rare(seq, seeds, counts);
+    };
     let reverse = rc(seq);
     let matches: Vec<_> = [seq, reverse.as_slice()]
         .into_iter()
