@@ -296,14 +296,75 @@ def reconcile(root, env, *, command=None, snapshot=None):
                 blocked.append({"lease": lease_id, "reason": "liveness_unknown",
                                 "detail": str(exc)[:200]})
                 continue
+            # A partial /proc snapshot cannot prove absence for any bound group.
+            if any(record.get("structural_unavailable")
+                   for record in table.values()):
+                blocked.append({"lease": lease_id, "reason": "liveness_unknown",
+                                "detail": "partial snapshot"})
+                continue
             finger = event.get("fingerprint")
             pgid = event.get("pgid")
-            if (not isinstance(finger, (list, tuple)) or len(finger) < 3
-                    or not isinstance(pgid, int) or pgid <= 0
-                    or pgid != event.get("pid")):
+            pid = event.get("pid")
+            if (not isinstance(finger, (list, tuple))
+                    or not isinstance(pgid, int) or isinstance(pgid, bool)
+                    or pgid <= 0 or pgid != pid):
                 blocked.append({"lease": lease_id, "reason": "ambiguous_lease"})
                 continue
-            matches = [pid for pid, record in table.items()
+            # Stable COPY helpers keep the same kernel task across exec, so
+            # their exact bind is the two immutable fields starttime/pid_ns
+            # and has no cmdline_sha. Accept it ONLY with the helper contract:
+            # helper=True, an exact plan digest and a non-empty graphroot.
+            # Any other two-field record remains ambiguous.
+            helper_binding = (
+                event.get("helper") is True and len(finger) == 2
+                and all(isinstance(value, int) and not isinstance(value, bool)
+                        and value > 0 for value in finger)
+                and isinstance(event.get("plan_sha256"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", event["plan_sha256"]) is not None
+                and isinstance(event.get("graphroot"), str)
+                and bool(event["graphroot"]))
+            legacy_binding = (
+                len(finger) >= 3
+                and isinstance(finger[0], int) and not isinstance(finger[0], bool)
+                and isinstance(finger[1], int) and not isinstance(finger[1], bool)
+                and isinstance(finger[2], str) and bool(finger[2]))
+            if not (helper_binding or legacy_binding):
+                blocked.append({"lease": lease_id, "reason": "ambiguous_lease"})
+                continue
+            identity_keys = tuple(finger[:2])
+            if helper_binding:
+                # Same proof as watchdog.group_absence_proven: no unreadable
+                # record, and neither the bound identity nor the bound PGID
+                # remains. A reused PID with a different identity and PGID is
+                # safe absence; identity/PGID reuse is never absence.
+                identity_matches = [pid_value for pid_value, record in table.items()
+                                    if (record.get("starttime"), record.get("pid_ns"))
+                                    == identity_keys]
+                group_matches = [pid_value for pid_value, record in table.items()
+                                 if record.get("pgid") == pgid]
+                if len(identity_matches) > 1:
+                    blocked.append({"lease": lease_id,
+                                    "reason": "ambiguous_identity"})
+                elif identity_matches:
+                    found = identity_matches[0]
+                    if table[found].get("pgid") != pgid:
+                        blocked.append({"lease": lease_id, "pid": found,
+                                        "reason": "identity_lost",
+                                        "detail": "bound helper identity reused in another group"})
+                    else:
+                        blocked.append({"lease": lease_id, "pid": found,
+                                        "pgid": pgid, "reason": "orphan_process_alive"})
+                elif group_matches:
+                    blocked.append({"lease": lease_id, "pgid": pgid,
+                                    "pid": group_matches[0],
+                                    "reason": "orphan_process_alive",
+                                    "detail": "bound helper group member alive"})
+                else:
+                    closed.append({"lease": lease_id, "reason": "proven_absent",
+                                   "owner": _owner_of(event),
+                                   "contract": "stable_helper_two_field"})
+                continue
+            matches = [pid_value for pid_value, record in table.items()
                        if (record.get("starttime"), record.get("pid_ns"),
                            record.get("cmdline_sha")) == tuple(finger)]
             if len(matches) > 1:
