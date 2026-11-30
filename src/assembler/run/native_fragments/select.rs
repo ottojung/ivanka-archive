@@ -1,17 +1,10 @@
-use super::Reads;
-use super::{represent, support};
+use super::{additive, represent, support, Reads};
 use std::collections::HashSet;
 use std::io;
 
-/// Fill unused native contig slots with distinct, read-derived fragments.
-///
-/// Each added contig is one observed read sequence. No bases are invented and
-/// no two observations are joined. Support counts distinct observed pair
-/// sequences, not source molecules: identical sequences may come from the
-/// same molecule, and the count never claims otherwise. Regions already
-/// represented by selected contigs or supplied seeds are skipped, so this
-/// only adds evidence for read-supported regions otherwise absent from the
-/// native FASTA.
+/// Fill unused native contig slots with intact read-derived fragments.
+/// The baseline allocation is unchanged; a later additive pass may use only
+/// slots it leaves free, never replacing or reordering an existing contig.
 pub(crate) fn retain(
     contigs: &mut Vec<Vec<u8>>,
     reads: &Reads,
@@ -24,22 +17,23 @@ pub(crate) fn retain(
     let mut represented = HashSet::new();
     represent::covered(&mut represented, contigs, supplied)?;
     let mut added = 0;
-    for (seq, observed_pairs) in support::ranked(reads) {
+    let candidates = support::ranked(reads);
+    for (seq, observed_pairs) in &candidates {
         if contigs.len() >= limit {
             break;
         }
-        if !represent::uncovered(&represented, &seq) {
+        if !represent::uncovered(&represented, seq) {
             continue;
         }
         eprintln!(
             "IVANKA_NATIVE_FRAGMENT_RETAINED len={} observed_pairs={} source=original_pair_sequence",
-            seq.len(),
-            observed_pairs
+            seq.len(), observed_pairs
         );
-        represent::cover(&mut represented, &seq);
-        contigs.push(seq);
+        represent::cover(&mut represented, seq);
+        contigs.push(seq.clone());
         added += 1;
     }
+    added += additive::fill(contigs, &mut represented, &candidates, limit);
     eprintln!(
         "IVANKA_NATIVE_FRAGMENT_TOTAL added={} limit={}",
         added, limit

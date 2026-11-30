@@ -1,5 +1,6 @@
 pub(super) use super::tests::{reads, repeated_fragment, sequence};
 
+mod additive;
 mod boundary;
 pub(super) mod fixtures;
 mod identity;

@@ -28,3 +28,10 @@ pub(super) fn cover(represented: &mut HashSet<u64>, seq: &[u8]) {
 pub(super) fn uncovered(represented: &HashSet<u64>, seq: &[u8]) -> bool {
     !rolling_canonical_kmers(seq).any(|k| represented.contains(&k))
 }
+
+/// Count canonical 31-mers of an observed fragment that are not yet represented.
+pub(super) fn novel_count(represented: &HashSet<u64>, seq: &[u8]) -> usize {
+    rolling_canonical_kmers(seq)
+        .filter(|k| !represented.contains(k))
+        .count()
+}

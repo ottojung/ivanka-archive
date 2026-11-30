@@ -1,3 +1,4 @@
+mod additive;
 #[cfg(test)]
 mod cases;
 mod rank;
