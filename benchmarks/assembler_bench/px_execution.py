@@ -538,7 +538,7 @@ def main():
     if args.check_admission and not args.check_ready:
         parser.error("--check-admission requires --check-ready")
     if args.check_ready:
-        data = exploratory_policy.checked(args.registry)
+        data = exploratory_policy.checked_structure(args.registry)
         baseline = checked_baseline(args.root, data)
         if baseline is None:
             return 1
@@ -581,7 +581,7 @@ def main():
         return
     # BackgroundSupervisor.start is the authoritative fresh plan/handoff
     # check. Hashing the entire cohort here as well adds no new protection.
-    data = exploratory_policy.checked(args.registry)
+    data = exploratory_policy.checked_structure(args.registry)
     baseline = checked_baseline(args.root, data)
     if baseline is None:
         raise ValueError("missing or changed PX storage baseline")

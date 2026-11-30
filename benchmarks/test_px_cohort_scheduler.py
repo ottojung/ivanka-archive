@@ -250,8 +250,12 @@ class PlannerTests(unittest.TestCase):
         item = next(x for x in data["candidates"] if x["id"] == "skesa")
         item.update(status="image-pinned", image_sha256="b" * 64)
         registry = write_json(self.root / "no-proof.json", data)
+        # Scheduling skips the unproven candidate; strict attestation still
+        # rejects the same registry.
+        plan = sched.build_plan(registry, self.source(), self.px)
+        self.assertEqual(plan["tools"], [])
         with self.assertRaisesRegex(ValueError, "image proof|image receipt"):
-            sched.build_plan(registry, self.source(), self.px)
+            exploratory_policy.checked(registry)
 
     def test_pilot_proof_promotes_tools_in_registry_order(self):
         registry = self.promoted_registry()
@@ -460,7 +464,7 @@ class PlannerTests(unittest.TestCase):
         scoped = json.loads(REGISTRY.read_text())["policy"]
         scoped["dedicated_image_store_root"] = str(store)
         scoped["dedicated_podman_storage_conf"] = str(self.root / "storage.conf")
-        patched = patch.object(sched.exploratory_policy, "checked",
+        patched = patch.object(sched.exploratory_policy, "checked_structure",
                                return_value={"policy": scoped})
         patched.start()
         self.addCleanup(patched.stop)

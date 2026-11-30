@@ -664,6 +664,39 @@ class IntegrationTests(unittest.TestCase):
             capture_output=True, text=True, env=env, check=False)
         self.assertEqual(result.returncode, 1)
 
+    def test_peer_receipt_gap_keeps_valid_tool_and_remap_runnable(self):
+        registry = self.promoted_registry()
+        data = json.loads(registry.read_text())
+        broken = next(c for c in data["candidates"] if c["id"] == "minia")
+        broken["image_evidence"]["sha256"] = "e" * 64
+        registry = write_json(self.root / "peer-gap-registry.json", data)
+
+        # Structural policy accepts the registry; strict attestation rejects
+        # the mismatched receipt; roster drift still fails structurally.
+        self.assertEqual(len(exploratory_policy.checked_structure(
+            registry)["candidates"]), 10)
+        with self.assertRaisesRegex(ValueError, "image proof"):
+            exploratory_policy.checked(registry)
+        drift = json.loads(registry.read_text())
+        drift["candidates"] = drift["candidates"][:-1]
+        with self.assertRaisesRegex(ValueError, "roster"):
+            exploratory_policy.checked_structure(
+                write_json(self.root / "drift.json", drift))
+
+        sup.make_handoff(self.px, registry, "skesa")
+        baseline = write_json(self.px / "budget-baseline.json", {"test": True})
+        argv = ["px_execution", "--registry", str(registry), "--root",
+                str(self.px), "--check-ready"]
+        out = io.StringIO()
+        with (patch.object(sys, "argv", argv),
+              patch.object(exe, "checked_baseline", return_value=baseline),
+              patch.object(exe.px_remap_dispatch.RemapDispatch, "ready",
+                           return_value=True),
+              redirect_stdout(out)):
+            self.assertEqual(exe.main(), 0)
+        self.assertEqual(json.loads(out.getvalue()),
+                         {"ready": ["skesa"], "remap_ready": True})
+
     def test_service_readiness_accepts_one_certified_tool(self):
         """The exact s6 --check-ready --check-admission command must proceed."""
         registry = self.promoted_registry()

@@ -339,10 +339,12 @@ class CohortSource:
 
 
 def _tool_rows(registry, *, provenance_root=None):
-    data = exploratory_policy.checked(registry, provenance_root=provenance_root)
+    data = exploratory_policy.checked_structure(
+        registry, provenance_root=provenance_root)
     tools = []
     for item in data["candidates"]:
-        if not exploratory_policy.cohort_eligible(data, item["id"]):
+        if not exploratory_policy.proven(
+                data, item["id"], provenance_root=provenance_root):
             continue
         tools.append({"id": item["id"], "source_commit": item["source_commit"],
                       "adapter_commit": data["adapter_branch_commits"][item["id"]],
@@ -1132,7 +1134,7 @@ def _plan_digest(plan):
 
 def admit_arm(registry, baseline, root, reserve_bytes):
     """Validate arm admission; available-space gating removed (Intent 018)."""
-    data = exploratory_policy.checked(registry)
+    data = exploratory_policy.checked_structure(registry)
     if isinstance(reserve_bytes, bool) or not isinstance(reserve_bytes, int) or reserve_bytes < 1:
         raise ValueError("PX arm reservation must be a positive integer")
     return exploratory_space.admit_reserve(data, baseline, root,

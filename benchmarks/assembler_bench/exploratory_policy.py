@@ -59,8 +59,13 @@ def verified_receipt(item, evidence, kind, provenance_root=None):
     return False
 
 
-def checked(path, *, provenance_root=None):
-    """Return a registry only if its boundary cannot change qualification."""
+def checked_structure(path, *, provenance_root=None):
+    """Validate global roster/resource policy and each candidate's shape.
+
+    Per-candidate receipt proof is deliberately excluded: one unavailable
+    receipt must not stop an unrelated certified peer or the remap arm. Use
+    ``checked`` for strict attestation and ``proven`` for per-tool admission.
+    """
     data = json.loads(Path(path).read_text())
     candidates = data["candidates"]
     policy = data["policy"]
@@ -127,18 +132,46 @@ def checked(path, *, provenance_root=None):
                 or (item["status"] == "source-pinned" and (src is None or img is not None))
                 or (item["status"] == "proposed" and (src is not None or img is not None))):
             raise ValueError("unproven or qualifying explorer: " + item["id"])
-        if (item["status"] in ("image-pinned", "pilot", "benchmarked")
-                and (item["adapter_commit"] is None or not verified_receipt(
-                    item, item.get("image_evidence"), "image", provenance_root))):
-            raise ValueError("no source-bound image proof: " + item["id"])
-        if (item["status"] in ("pilot", "benchmarked")
-                and not verified_receipt(item, item.get("pilot_evidence"),
-                                         "pilot", provenance_root)):
-            raise ValueError("no genuine paired-FASTQ pilot proof: " + item["id"])
-        if (item["status"] == "benchmarked"
-                and not verified_receipt(item, item.get("benchmark_evidence"),
-                                         "benchmark", provenance_root)):
-            raise ValueError("no nonqualifying benchmark proof: " + item["id"])
+    return data
+
+
+def _proof_gap(item, provenance_root=None):
+    """First missing/mismatched receipt for a candidate, or None if proven."""
+    if item["status"] in ("image-pinned", "pilot", "benchmarked"):
+        if (item.get("adapter_commit") is None
+                or not verified_receipt(
+                    item, item.get("image_evidence"), "image", provenance_root)):
+            return "no source-bound image proof: " + item["id"]
+    if item["status"] in ("pilot", "benchmarked"):
+        if not verified_receipt(item, item.get("pilot_evidence"),
+                                "pilot", provenance_root):
+            return "no genuine paired-FASTQ pilot proof: " + item["id"]
+    if item["status"] == "benchmarked":
+        if not verified_receipt(item, item.get("benchmark_evidence"),
+                                "benchmark", provenance_root):
+            return "no nonqualifying benchmark proof: " + item["id"]
+    return None
+
+
+def _bound(data, item):
+    return dict(item, adapter_commit=data["adapter_branch_commits"][item["id"]])
+
+
+def proven(data, name, *, provenance_root=None):
+    """True only when this candidate's status and bound receipts all verify."""
+    item = next((x for x in data["candidates"] if x["id"] == name), None)
+    if item is None or item.get("status") not in ("pilot", "benchmarked"):
+        return False
+    return _proof_gap(_bound(data, item), provenance_root) is None
+
+
+def checked(path, *, provenance_root=None):
+    """Strict attestation: every candidate's receipts must verify."""
+    data = checked_structure(path, provenance_root=provenance_root)
+    for item in data["candidates"]:
+        gap = _proof_gap(_bound(data, item), provenance_root)
+        if gap is not None:
+            raise ValueError(gap)
     return data
 
 

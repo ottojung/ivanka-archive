@@ -35,7 +35,7 @@ def handoff_path(root, tool):
 
 def make_handoff(root, registry, tool):
     """Write a handoff only from verified image AND two-cohort pilot receipts."""
-    data = exploratory_policy.checked(registry)
+    data = exploratory_policy.checked_structure(registry)
     item = next(x for x in data["candidates"] if x["id"] == tool)
     if not exploratory_policy.eligible(data, tool):
         raise HandoffRequired("tool has no certified pilot/image proof")
@@ -76,7 +76,8 @@ def verify_handoff(root, registry, tool, *, provenance_root=None):
             or record.get("agent") != IMAGE_AGENT
             or record.get("tests_passed") is not True):
         return False
-    data = exploratory_policy.checked(registry, provenance_root=provenance_root)
+    data = exploratory_policy.checked_structure(
+        registry, provenance_root=provenance_root)
     if not exploratory_policy.cohort_eligible(data, tool):
         return False
     item = next(x for x in data["candidates"] if x["id"] == tool)
