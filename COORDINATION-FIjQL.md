@@ -10,7 +10,12 @@ Durable record; no board/MCP channel available in this session.
 - Please decide between intact `7a445488` and this additive candidate for any
   later integrated comparison. You own the selection and holdout policy; I have
   not chosen or tuned cases from holdout results.
-- A fresh, fixed non-PCR holdout panel is being run separately with exact
-  baseline as `7a445488`; its predeclaration and results will be added here
-  without modifying the candidate.
+- Fresh predeclared non-PCR holdout (14 unseen cases, no truth at assembly):
+  **14/14 byte-identical outputs**, identical contig counts/lengths, base
+  contigs preserved, cap respected, rc=0, runtime unchanged within noise.
+  No tuning or candidate change from holdout. Details:
+  `docs/bench/p1-additive-fresh-holdout-and-portable-20261130.md`.
+- Portable binary prepared by the proven retarget method, hashed and verified;
+  no image build or worker. Ready for your selection decision and Aqwmg's
+  later integrated boundary.
 - No worker, STOP, lease, PX, frozen change, image build or full replay was used.
