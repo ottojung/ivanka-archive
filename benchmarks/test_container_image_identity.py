@@ -481,6 +481,23 @@ class ContainerImageIdentityTests(unittest.TestCase):
             self.assertEqual(updated["builds"]["fresh"]["container_image_id"],
                              LOCAL)
 
+    def test_unmeasured_receipt_without_branch_keeps_verified_id(self):
+        doc = document()
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts, registry, preflight, sha, path = build_evidence(tmp)
+            receipt = json.loads(path.read_text())
+            receipt.pop("adapter_branch")  # genuine guarded build receipt
+            path.write_text(json.dumps(receipt))
+            registry["candidates"][0]["image_evidence"]["sha256"] = hashlib.sha256(
+                path.read_bytes()).hexdigest()
+            updated = ident.refresh(doc, preflight=preflight,
+                                    inventory_sha256=sha, registry=registry,
+                                    receipts=receipts)
+            entry = updated["builds"]["fresh"]
+            self.assertEqual(entry["container_image_id"], LOCAL)
+            self.assertIsNone(entry["source_branch"])
+            self.assertEqual(ident.check(updated), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -124,6 +124,9 @@ def check(document):
                 or not is_hex(item.get("evidence_sha256"))
                 or not is_hex(item.get("source_commit"), HEX40)
                 or not is_hex(item.get("adapter_commit"), HEX40)
+                or (item.get("source_branch") is not None and
+                    (not isinstance(item["source_branch"], str) or
+                     not item["source_branch"].startswith("bench/")))
                 or item.get("source_url") != SOURCE + "/tree/" + item[
                     "adapter_commit"]):
             raise ValueError("invalid standalone build entry: " + str(tool))
@@ -224,8 +227,8 @@ def refresh(document, *, preflight, inventory_sha256, registry, receipts,
             continue
         receipt = json.loads(Path(evidence["path"]).read_bytes())
         branch = receipt.get("adapter_branch")
-        if (not is_hex(adapter, HEX40) or not isinstance(branch, str)
-                or not branch.startswith("bench/")):
+        if branch is not None and (not isinstance(branch, str)
+                                   or not branch.startswith("bench/")):
             raise ValueError("unverified adapter provenance: " + tool)
         result["builds"][tool] = {
             "status": BUILD_ONLY, "image_sha256": bound,
