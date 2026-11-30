@@ -80,10 +80,15 @@ class ObserverNaturalExitIdentityRaceTest(unittest.TestCase):
         return {CONTROLLER: rec(CONTROLLER, 1, 1000, 100),
                 101: rec(101, LEADER, None, 11, state="Z", pgid=LEADER)}
 
+    def fresh_absence(self):
+        # The re-snapshot is a real /proc table: the controller is still live
+        # and identity-matching, only the exact bound group is gone.
+        return {CONTROLLER: rec(CONTROLLER, 1, 1000, 100)}
+
     def test_fast_helper_natural_exit_writes_no_fail_closed_evidence(self):
         self.bind()
         self.beat()
-        observed = self.observe(self.stale_leader_gone(), {})
+        observed = self.observe(self.stale_leader_gone(), self.fresh_absence())
         self.assertEqual(observed["result"], "observing")
         self.assertEqual(observed["lease_state"], "bound_group")
         self.assertEqual(watchdog.read_evidence(self.root), [])
@@ -91,7 +96,7 @@ class ObserverNaturalExitIdentityRaceTest(unittest.TestCase):
     def test_successful_receipt_accepted_after_race(self):
         self.bind()
         self.beat()
-        self.observe(self.stale_leader_gone(), {})
+        self.observe(self.stale_leader_gone(), self.fresh_absence())
         self.assertEqual(watchdog.read_evidence(self.root), [])
         teardown = {
             "method": "natural_exit_absence_proven", "stopped": True,

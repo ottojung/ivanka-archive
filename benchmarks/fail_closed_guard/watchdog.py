@@ -51,6 +51,12 @@ GROUP_FINALIZATION_REASONS = frozenset({"measurement_unavailable"})
 # ambiguous/partial snapshots and every pilot arm still fail closed, and the
 # observer never signals any PID.
 BUILD_GROUP_FINALIZATION_REASONS = GROUP_FINALIZATION_REASONS | {"identity_lost"}
+# Build-only observer RSS resampling budget. Mirrors the controller-side
+# watch_bound retry but is applied to the INDEPENDENT observer: a transient
+# live-VmRSS gap is re-sampled a bounded number of times inside the SAME
+# durable wall budget. It never retries identity_lost, never extends the
+# deadline, never skips an unreadable member and issues no capacity probe.
+BUILD_OBSERVER_RSS_RESNAPSHOT = 3
 # A clean refusal of an unsupported lease is not a failure of the observer.
 # Keeping readiness intact lets admission name the unsupported mode itself.
 READINESS_PRESERVING_REASONS = frozenset({"unsupported_lease"})
@@ -151,6 +157,33 @@ def observe_controller(heartbeat_record, table):
         pid = identity.locate(tuple(finger), table,
                               bound_pid=heartbeat_record["pid"])
     return {"pid": pid, "identity": startup.observation(bound, table)}
+
+
+def controller_present(heartbeat_record, table):
+    """Re-verify the exact live controller against a fresh snapshot.
+
+    ``check_once`` proves controller liveness on its first snapshot. A
+    re-snapshot used to finalize a group must be held to the same standard: a
+    vanished or drifted controller must not silently authorize a natural exit.
+    A Z/X/x controller is not live proof. Any identity change raises (never
+    retried); an absent, unreadable or exited record returns False so the
+    caller fails closed.
+    """
+    if heartbeat_record is None:
+        return False
+    try:
+        observed = observe_controller(heartbeat_record, table)
+        pid = observed.get("pid")
+        if pid is None:
+            return False
+        record = table.get(pid)
+        if record is None or record.get("structural_unavailable"):
+            return False
+        if record.get("state") in proc.EXIT_STATES:
+            return False
+        return True
+    except GuardExceeded:
+        return False
 
 
 def discover_workers(root):
@@ -277,7 +310,17 @@ def group_still_owned(bound, table):
 
 
 def group_absent(bound, table):
-    """True when neither the bound kernel identity nor its PGID remain."""
+    """True when neither the bound kernel identity nor its PGID remain.
+
+    Absence is keyed on immutable kernel facts and the bound PGID, never on
+    PID occupancy. A PID previously used by the bound leader may legitimately
+    be reused by an UNRELATED process with a different starttime/namespace and
+    a different PGID: the exact bound group is still gone, that new process is
+    never signalled, and accepting natural finalization is safe exact absence.
+    A reuse that keeps the bound identity OR the bound PGID is NOT absence:
+    group_quiesced and verify_group_bound both reject it. Every unreadable
+    record still fails closed via group_absence_proven before this is consumed.
+    """
     identity_keys = tuple(bound["fingerprint"][:2])
     for record in table.values():
         if ((record.get("starttime"), record.get("pid_ns")) == identity_keys
@@ -420,7 +463,8 @@ def verify_group_bound(bound, table):
 
 def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                  startup_bind_grace=DEFAULT_STARTUP_BIND_GRACE,
-                 controller_live=False, first_pid=_UNSET, resnapshot=None):
+                 controller_live=False, first_pid=_UNSET, resnapshot=None,
+                 rss_resnapshot=0, controller_check=None, deadline_expired=None):
     """Re-inspect the exact CID in the pinned store and measure its tree.
 
     ``check_once`` inspects the exact CID *before* it samples ``table`` and
@@ -450,9 +494,50 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
     uncertain controller with an absent CID still fails closed.
     """
     if bound.get("state") == "bound_group":
+        build_mode = bound.get("mode") in ("copy_overlay", "build")
         try:
             return verify_group_bound(bound, table)
         except GuardExceeded as exc:
+            retry_identity_lost = False
+            # A build-mode observer may resample a transient live-VmRSS gap a
+            # bounded number of times. This mirrors the controller's own
+            # watch_bound retry but stays inside the ORIGINAL durable wall
+            # budget, requires the same exact live controller on every fresh
+            # snapshot, never retries identity_lost and never accepts a partial
+            # sample. A persistent gap falls through to the fail-closed path.
+            if (exc.reason == "measurement_unavailable" and build_mode
+                    and rss_resnapshot > 0 and resnapshot is not None
+                    and controller_live and heartbeat_record is not None
+                    and (deadline_expired is None or not deadline_expired())):
+                retry_identity_lost = False
+                for _ in range(rss_resnapshot):
+                    if deadline_expired is not None and deadline_expired():
+                        break
+                    fresh = resnapshot()
+                    if deadline_expired is not None and deadline_expired():
+                        break
+                    if (controller_check is not None
+                            and not controller_check(fresh)):
+                        break  # vanished/drifted controller: never retried
+                    try:
+                        sampled = verify_group_bound(bound, fresh)
+                    except GuardExceeded as retry_exc:
+                        # identity_lost may be a reaped leader (natural-exit
+                        # candidate) or a genuine reuse. Do not erase it: record
+                        # it and let the finalization proof decide; the proof
+                        # accepts only exact absence/quiescence and rejects same
+                        # identity or same PGID reuse.
+                        if retry_exc.reason == "identity_lost":
+                            retry_identity_lost = True
+                            break
+                        # Only a repeated measurement gap may consume another
+                        # bounded sample. Other hard failures remain fail-closed.
+                        if retry_exc.reason != "measurement_unavailable":
+                            raise
+                        continue
+                    if deadline_expired is not None and deadline_expired():
+                        break
+                    return dict(sampled, observer_rss_resnapshot=True)
             # measurement_unavailable may be excused for any bound group. An
             # identity_lost is a genuine breach everywhere EXCEPT a build-mode
             # group whose leader was reaped before this sample and whose exact
@@ -461,13 +546,16 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
             # so the stale snapshot alone must never authorize finalization:
             # require a real re-snapshot callback for that narrow case.
             allowed = GROUP_FINALIZATION_REASONS
-            if (exc.reason == "identity_lost"
-                    and bound.get("state") == "bound_group"
-                    and bound.get("mode") in ("copy_overlay", "build")
-                    and resnapshot is not None):
+            if ((exc.reason == "identity_lost" or retry_identity_lost)
+                    and build_mode and resnapshot is not None):
                 allowed = BUILD_GROUP_FINALIZATION_REASONS
-            if exc.reason not in allowed:
+            if exc.reason not in allowed and not retry_identity_lost:
                 raise
+            # A retry that observed identity_lost is never erased: if the
+            # build-mode finalization proof cannot establish exact absence or
+            # quiescence, fail closed as identity_lost, not measurement.
+            if retry_identity_lost:
+                exc = GuardExceeded("identity_lost")
             # A process-group build may finish while its controller is still
             # inspecting the image and preparing teardown. The observer may
             # recognize that natural finalization ONLY with a live, exact
@@ -480,7 +568,17 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
             # group_absence_proven/group_quiesced reject a partial snapshot, a
             # reused leader carrying the bound identity, any live bound-PGID
             # member and an escaped descendant, so no PID is ever signalled.
+            if deadline_expired is not None and deadline_expired():
+                raise GuardExceeded("wall_limit")
             proof_table = resnapshot() if resnapshot is not None else table
+            if deadline_expired is not None and deadline_expired():
+                raise GuardExceeded("wall_limit")
+            # Re-verify the SAME controller on the fresh proof snapshot. A
+            # controller that vanished or drifted between the first observation
+            # and the re-snapshot must not silently authorize finalization.
+            if (controller_check is not None
+                    and not controller_check(proof_table)):
+                raise
             absence = None
             if group_absence_proven(bound, proof_table):
                 absence = {"observed_absent": True,
@@ -828,7 +926,12 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
                 observations["bound"] = verify_bound(
                     bound, pinned, table, heartbeat_record=beat, wall=wall,
                     startup_bind_grace=startup_bind_grace,
-                    controller_live=controller_live, resnapshot=take, **kwargs)
+                    controller_live=controller_live, resnapshot=take,
+                    rss_resnapshot=(BUILD_OBSERVER_RSS_RESNAPSHOT
+                                    if bound["state"] == "bound_group" else 0),
+                    controller_check=lambda fresh: controller_present(beat, fresh),
+                    deadline_expired=lambda: wall() - start >= wall_seconds,
+                    **kwargs)
             except GuardExceeded as exc:
                 if getattr(exc, "identity_observation", None) is not None:
                     observations["bound"] = {

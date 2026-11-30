@@ -272,10 +272,17 @@ REVIEWED_GUARD_HEAD = "405543b25b1a7893383ff4597873383db7ad853e"
 REVIEWED_GUARD_DIGESTS = {
     "natural_exit": ("fail_closed_guard/natural_exit.py",
                      "f7f6028273a5d7775b8d4ca6139e9659ca475a0aa36a3d12b1a736e429202cd6"),
+    # 0b2d5aa9 added bounded build-only controller-side RSS resampling to the
+    # reviewed PR536 watch.py; this composed head retains those additive bytes
+    # (no guard decision is relaxed). Original reviewed PR536 watch.py bytes
+    # were 9b9c837c508bc2f71416455419af00f7ca542e65f08f364483ba9b55f3a7585e.
     "watch": ("fail_closed_guard/watch.py",
-              "9b9c837c508bc2f71416455419af00f7ca542e65f08f364483ba9b55f3a7585e"),
+              "f6741bdae799c9b0db337766a87e0fbe9acfecaab1c16e77623227942fd93b1a"),
+    # 0b2d5aa9 wires the bounded build RSS retry into watch_build with
+    # rss_retry=3; original reviewed PR536 monitor.py bytes were
+    # 482310b98aaeace5d7cdc60b4be51cbf8ca6365787fb55ac2196af375bbd8734.
     "monitor": ("assembler_bench/exploratory_runtime/monitor.py",
-                "482310b98aaeace5d7cdc60b4be51cbf8ca6365787fb55ac2196af375bbd8734"),
+                "cadd0a06781b3c398a4a86c35a61ad8595057c028d8031bf4bca4ba3ce221f32"),
     "p1_helper": ("fail_closed_guard/p1_helper.py",
                   "6b50c7f226aa55389efa91104f18b38b23d0bd0d2d0bbf6b4f4e3545c4ffbf3a"),
     "p1_harness": ("fail_closed_guard/p1_harness.py",
