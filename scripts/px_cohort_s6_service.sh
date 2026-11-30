@@ -12,6 +12,13 @@ STOP="$PX_ROOT/STOP"
 exec 9>"$LOCK"
 while :; do
     if [ -f "$STOP" ]; then
+        # Before waiting: close a TERMINAL campaign reservation through the
+        # same worker lock / zero-lease / exact-owner guard, so a failed
+        # one-shot cannot leave an idle STOP blocking this service. A live
+        # campaign is deferred, never preempted. No signals, no new gate.
+        PYTHONPATH="$PX_CODE:$PX_CODE/benchmarks" python3 \
+            -m fail_closed_guard.terminal consume --root "$PX_ROOT" \
+            >/dev/null 2>&1 || true
         echo "PX STOP present; waiting for worker handoff" >&2
         sleep 2
         continue

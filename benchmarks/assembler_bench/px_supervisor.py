@@ -16,6 +16,7 @@ from . import exploratory_policy
 from . import px_cohort_scheduler as sched
 from . import px_disk_retry_admission as disk_admission
 from . import px_retry_authorization as authz
+from . import px_terminal_recovery as terminal_recovery
 
 HANDOFF_SCHEMA = "ivanka.px.supervisor.handoff.v1"
 PX_BOARD = "V9roZ0y80gjXs7WrOCgNbH-moral"
@@ -216,6 +217,11 @@ class BackgroundSupervisor:
         """Stay inert without explicit, verified handoff and arming."""
         if not armed:
             raise HandoffRequired("supervisor is inert until armed")
+        # Persistent-scheduler integration: close any reservation whose
+        # one-shot invocation already recorded a terminal outcome. Blocked or
+        # already-closed reservations are deferred, never allowed to stop
+        # unrelated runnable arms. This is not a second scheduler.
+        terminal_recovery.consume_records(self.root)
         plan = sched.build_plan(self.registry, self.source, self.root)
         for tool in plan["tools"]:
             if not verify_handoff(self.root, self.registry, tool):
@@ -230,6 +236,9 @@ class BackgroundSupervisor:
                 stopped = True
                 break
             outcome = self._run_arm(arm, plan, completed)
+            # Normal arm boundary: close any terminal reservation whose owner
+            # invocation is finished. Blocked ones defer without stopping peers.
+            terminal_recovery.consume_records(self.root)
             remap_state["feedback"] = (arm, outcome)
             if outcome == "stopped":
                 # The inner drain boundary may have observed a STOP that the

@@ -599,7 +599,32 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotIn("--memory", text)
         # s6 runs from the PX data root: both package roots must be
         # importable, and the executable service must actually be executable.
-        self.assertEqual(text.count('PYTHONPATH="$PX_CODE:$PX_CODE/benchmarks"'), 2)
+        # Assert the SEMANTIC contract rather than a PYTHONPATH count: the
+        # recovery CLI adds a third importable invocation on purpose. Locate
+        # each real boundary in the tracked script and check their ordering.
+        lines = text.splitlines()
+
+        def at(fragment):
+            matches = [i for i, line in enumerate(lines) if fragment in line]
+            self.assertEqual(len(matches), 1, fragment)
+            return matches[0]
+
+        stop_branch = at('if [ -f "$STOP" ]')
+        recovery = at("-m fail_closed_guard.terminal consume --root \"$PX_ROOT\"")
+        wait = at("sleep 2")
+        continue_at = at("continue")
+        lock = at("flock -n 9")
+        ready = at("--check-ready --check-admission")
+        supervise = at("--supervise --armed")
+        self.assertTrue(
+            stop_branch < recovery < wait < continue_at < lock < ready < supervise)
+        # Exact recovery invocation, under the same importable package roots,
+        # is inside the STOP branch and BEFORE the wait. No signal, no gate.
+        self.assertIn(
+            'PYTHONPATH="$PX_CODE:$PX_CODE/benchmarks" python3 \\\n'
+            '            -m fail_closed_guard.terminal consume --root "$PX_ROOT" \\\n'
+            '            >/dev/null 2>&1 || true',
+            text)
         self.assertTrue(script.stat().st_mode & 0o111)
         with tempfile.TemporaryDirectory() as elsewhere:
             env = dict(os.environ, PYTHONPATH=str(ROOT) + ":" +

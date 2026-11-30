@@ -34,20 +34,13 @@ This package replaces bare-PID sampling/signalling with:
   controller's lease stays open and admission keeps failing closed.
 - `stop.retire_stop()` — only the active lease owner may unlink a STOP sentinel,
   and only with a valid exact-CID fresh-absence proof.
-- `disk.check_reserve()` — fail-closed independent filesystem reserve check.
-- `p1_harness.run_prospective()` — prospective P1 lifecycle: owner-bound STOP,
-  durable lease + unique pinned cidfile, exclusive lock, watchdog
-  identity/namespace readiness, absolute wall deadline and disk reserve are
-  ALL verified BEFORE the caller's spawn; the exact CID
-  from that cidfile is then bound to the SAME lease, watched with disk reserve,
-  and followed by exact-CID teardown proof and owner-only STOP retirement.
-  No foreign container name is accepted. Source-only: the adapter never starts
-  a container or takes the PX lock itself.
-
-Success is reported only after the bound monitor has stopped and proven removal
-of the exact resource. The advisory `.global-worker.lock` protects a live
-launcher; the durable lease covers the crash window between spawn and teardown.
-Every record states `enforcement: userspace_observed`,
-`kernel_enforcement: false`. Nothing here permits a hard-cap claim or changes
-frozen MiCall, images, original evidence, acceptance thresholds or live jobs.
-Deployment awaits Curtis's between-arm lock release and owner review.
+- `terminal` — one durable terminal record per unique STOP reservation. The
+  case wrapper keeps exact-owner STOP arming and binds a nonce plus STOP digest
+  to one record; at its case boundary it writes the real outcome there. The
+  existing s6 STOP wait path and PX supervisor consume them through the same
+  `python3 -m fail_closed_guard.terminal consume --root ROOT` CLI / shared
+  `consume_all` entry point, including at the normal supervisor loop boundary,
+  using the existing lease journal (`lease.latest`, so historical rows are
+  inert) and worker lock, with a backup and one append-only audit. Both crash
+  windows resume, and an old outcome cannot retire a newer same-owner STOP.
+  No parallel reservation history, new gate, scheduler or relaxed guard proof.
