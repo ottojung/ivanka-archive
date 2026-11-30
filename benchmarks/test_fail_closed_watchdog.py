@@ -209,6 +209,37 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "measurement_unavailable")
         self.assertEqual(self.stopped, [CID])
 
+    def test_pilot_transient_gap_requires_complete_fresh_sample(self):
+        self.issue()
+        self.beat()
+        snapshots = iter([self.table(child_rss=None), self.table(child_rss=700)])
+        result = watchdog.check_once(
+            self.root, WORKER, storage_conf=self.conf, graphroot=GRAPHROOT,
+            env=self.env, heartbeat_path=heartbeat.path(self.root, WORKER),
+            monotonic=self.clock, wall_clock=self.wall,
+            snapshot=lambda: next(snapshots), stop=self.make_stop())
+        self.assertEqual(result["result"], "observing")
+        with self.assertRaises(StopIteration):
+            next(snapshots)  # the full second sample was actually consumed
+        self.assertEqual(self.stopped, [])
+
+    def test_pilot_resample_rejects_identity_drift_or_dead_controller(self):
+        self.issue()
+        self.beat()
+        bound = watchdog.bound_from_lease(self.root, WORKER, self.env)
+        beat = watchdog.read_heartbeat(heartbeat.path(self.root, WORKER),
+                                       monotonic=self.clock, worker=WORKER)
+        for fresh, reason in ((self.table(bound_start=999), "identity_lost"),
+                              (self.table(controller=False), "measurement_unavailable")):
+            with self.subTest(reason=reason):
+                with self.assertRaises(GuardExceeded) as caught:
+                    watchdog.verify_bound(
+                        bound, self.env, self.table(child_rss=None),
+                        first_pid=100, heartbeat_record=beat, controller_live=True,
+                        resnapshot=lambda: fresh, rss_resnapshot=3,
+                        controller_check=lambda t: watchdog.controller_present(beat, t))
+                self.assertEqual(caught.exception.reason, reason)
+
     def test_wall_deadline_comes_from_durable_lease_start(self):
         self.issue(start=1000.0)
         self.beat()

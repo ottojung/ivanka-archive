@@ -756,8 +756,44 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                 exc.sample_diagnostic = diagnosis
             raise
         observation = None
-    group = tree.members(table, found, tuple(finger))
-    observed = {"pid": found, "rss": tree.rss_bytes(table, group),
+    try:
+        group = tree.members(table, found, tuple(finger))
+        used = tree.rss_bytes(table, group)
+    except GuardExceeded as exc:
+        # A short-lived child can exit between stat/status reads. Never use
+        # an incomplete sample, but permit bounded complete re-observation
+        # of the SAME CID and controller within the original arm deadline.
+        if (exc.reason != "measurement_unavailable" or not controller_live
+                or heartbeat_record is None or heartbeat_record.get("cid") != cid
+                or controller_check is None or resnapshot is None):
+            raise
+        for _ in range(rss_resnapshot):
+            if deadline_expired is not None and deadline_expired():
+                raise GuardExceeded("wall_limit")
+            fresh_pid = binding.inspect_pid_if_live(cid, env)
+            if fresh_pid is not None and fresh_pid != pid:
+                raise GuardExceeded("identity_lost")
+            fresh = resnapshot()
+            if deadline_expired is not None and deadline_expired():
+                raise GuardExceeded("wall_limit")
+            if not controller_check(fresh):
+                raise exc
+            try:
+                measured = verify_bound(
+                    bound, env, fresh, heartbeat_record=heartbeat_record,
+                    wall=wall, controller_live=True, first_pid=fresh_pid)
+            except GuardExceeded as retry:
+                if retry.reason != "measurement_unavailable":
+                    raise
+                exc = retry
+                continue
+            if deadline_expired is not None and deadline_expired():
+                raise GuardExceeded("wall_limit")
+            if not controller_check(fresh):
+                raise exc
+            return dict(measured, observer_rss_resnapshot=True)
+        raise exc
+    observed = {"pid": found, "rss": used,
                 "members": len(group), "identity": observation}
     if diagnosis is not None:
         observed["sample_diagnostic"] = diagnosis
@@ -945,6 +981,7 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
         if wall() - start >= wall_seconds:
             raise GuardExceeded("wall_limit")
         source = heartbeat_path or heartbeat.path(root, worker)
+        sample_started = mono()
         beat = read_heartbeat(source, monotonic=mono, max_age=max_age,
                               worker=worker)
         if (bound.get("cid") is not None and beat.get("cid") is not None
@@ -989,9 +1026,10 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
                     bound, pinned, table, heartbeat_record=beat, wall=wall,
                     startup_bind_grace=startup_bind_grace,
                     controller_live=controller_live, resnapshot=take,
-                    rss_resnapshot=(BUILD_OBSERVER_RSS_RESNAPSHOT
-                                    if bound["state"] == "bound_group" else 0),
-                    controller_check=lambda fresh: controller_present(beat, fresh),
+                    rss_resnapshot=BUILD_OBSERVER_RSS_RESNAPSHOT,
+                    controller_check=lambda fresh: (
+                        controller_present(beat, fresh)
+                        and mono() - sample_started + beat["age_seconds"] <= max_age),
                     deadline_expired=lambda: wall() - start >= wall_seconds,
                     **kwargs)
             except GuardExceeded as exc:
@@ -1001,6 +1039,8 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
                         "identity": exc.identity_observation}
                 if getattr(exc, "sample_diagnostic", None) is not None:
                     observations["binding_sample"] = exc.sample_diagnostic
+                if exc.measurement_detail is not None:
+                    observations["measurement_detail"] = exc.measurement_detail
                 raise
         else:
             observations["bound"] = {"state": bound["state"]}
