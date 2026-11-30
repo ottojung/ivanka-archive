@@ -57,6 +57,13 @@ BUILD_GROUP_FINALIZATION_REASONS = GROUP_FINALIZATION_REASONS | {"identity_lost"
 # durable wall budget. It never retries identity_lost, never extends the
 # deadline, never skips an unreadable member and issues no capacity probe.
 BUILD_OBSERVER_RSS_RESNAPSHOT = 3
+# A build-mode group leader can be reaped while its controller is still
+# finishing teardown. A single finalization snapshot may then see
+# identity_lost before the exact group is absent/quiescent. Re-read a bounded
+# number of fresh process tables inside the SAME durable wall budget. Every
+# re-read re-verifies the same live controller; no PID is signalled, no
+# absence is fabricated, and persistent ambiguity still fails closed.
+NATURAL_EXIT_OBSERVER_RESNAPSHOT_LIMIT = 16
 # A clean refusal of an unsupported lease is not a failure of the observer.
 # Keeping readiness intact lets admission name the unsupported mode itself.
 READINESS_PRESERVING_REASONS = frozenset({"unsupported_lease"})
@@ -574,29 +581,56 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
             # group_absence_proven/group_quiesced reject a partial snapshot, a
             # reused leader carrying the bound identity, any live bound-PGID
             # member and an escaped descendant, so no PID is ever signalled.
+            # A fast build finishes teardown after the observer's first read,
+            # so a bounded number of fresh tables is allowed inside the SAME
+            # wall budget. Every re-read re-verifies the same live controller.
             if deadline_expired is not None and deadline_expired():
                 raise GuardExceeded("wall_limit")
-            proof_table = resnapshot() if resnapshot is not None else table
-            if deadline_expired is not None and deadline_expired():
-                raise GuardExceeded("wall_limit")
-            # Re-verify the SAME controller on the fresh proof snapshot. A
-            # controller that vanished or drifted between the first observation
-            # and the re-snapshot must not silently authorize finalization.
-            if (controller_check is not None
-                    and not controller_check(proof_table)):
-                raise exc
             absence = None
-            if group_absence_proven(bound, proof_table):
-                absence = {"observed_absent": True,
-                           "method": "process_group_absence_proven",
-                           "resnapshot": True}
-            else:
-                proof = group_quiesced(bound, proof_table)
+            def proof_for(candidate, count):
+                if group_absence_proven(bound, candidate):
+                    return {"observed_absent": True,
+                            "method": "process_group_absence_proven",
+                            "resnapshot": True,
+                            "finalization_resnapshots": count}
+                proof = group_quiesced(bound, candidate)
                 if proof:
-                    absence = {"observed_absent": False,
-                               "method": "process_group_quiesced",
-                               "quiescent_zombies": proof.get("quiescent_zombies"),
-                               "resnapshot": True}
+                    return {"observed_absent": False,
+                            "method": "process_group_quiesced",
+                            "quiescent_zombies": proof.get("quiescent_zombies"),
+                            "resnapshot": True,
+                            "finalization_resnapshots": count}
+                return None
+
+            # Only a DIRECT build-mode identity_lost may consume extra
+            # finalization reads: a fast build's leader can be reaped while
+            # its controller is still tearing the group down, so the first
+            # proof snapshot can see the exact group still live. Retry-origin
+            # identity_lost, pilot arms and repeated measurement gaps keep the
+            # original single-snapshot fail-fast behaviour.
+            bounded_finalization = (build_mode and exc.reason == "identity_lost"
+                                    and not retry_identity_lost)
+            finalization_resnapshots = 0
+            while True:
+                if deadline_expired is not None and deadline_expired():
+                    raise GuardExceeded("wall_limit")
+                proof_table = resnapshot() if resnapshot is not None else table
+                if deadline_expired is not None and deadline_expired():
+                    raise GuardExceeded("wall_limit")
+                # Re-verify the SAME controller on every fresh snapshot. A
+                # controller that vanished or drifted must not silently
+                # authorize finalization, and is never retried.
+                if (controller_check is not None
+                        and not controller_check(proof_table)):
+                    raise exc
+                absence = proof_for(proof_table, finalization_resnapshots)
+                if absence is not None:
+                    break
+                if (not bounded_finalization
+                        or finalization_resnapshots >= NATURAL_EXIT_OBSERVER_RESNAPSHOT_LIMIT):
+                    break
+                finalization_resnapshots += 1
+                time.sleep(0.05)
             if absence is None:
                 raise exc
             return {"state": "natural_exit", "rss": None, "members": 0,
