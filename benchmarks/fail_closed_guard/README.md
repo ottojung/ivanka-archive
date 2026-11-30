@@ -34,6 +34,14 @@ This package replaces bare-PID sampling/signalling with:
   controller's lease stays open and admission keeps failing closed.
 - `stop.retire_stop()` — only the active lease owner may unlink a STOP sentinel,
   and only with a valid exact-CID fresh-absence proof.
+- `terminal` — explicit terminal outcomes for one-shot invocations. `write_terminal`
+  durably binds an owner and slot to `success` or a classified `failure`;
+  `recover` retires an otherwise idle owner-bound STOP only with zero active
+  leases under the exclusive worker lock, keeping a backed-up append-only audit.
+  Busy lock, active lease, foreign owner, changed/absent STOP, corrupt journal or
+  tampered terminal record fail closed. It is a recovery primitive for the
+  existing scheduler: it never spawns work, edits receipts or relaxes guard
+  proof, and `require_fresh_output` keeps pre-created evidence paths refused.
 - `disk.check_reserve()` — fail-closed independent filesystem reserve check.
 - `p1_harness.run_prospective()` — prospective P1 lifecycle: owner-bound STOP,
   durable lease + unique pinned cidfile, exclusive lock, watchdog
