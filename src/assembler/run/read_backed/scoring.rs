@@ -14,8 +14,14 @@ pub(super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -> Statisti
         .map(|seq| vec![0; seq.len().saturating_sub(K - 1)])
         .collect::<Vec<_>>();
     let mut pairs = vec![0usize; contigs.len()];
+    // Reuse one candidate/locus table across all read pairs. Each pair still
+    // sees a fresh empty set per candidate, so counts and ordering are
+    // unchanged; only allocator churn is removed from the bounded scan.
+    let mut matched = HashMap::<usize, HashSet<usize>>::new();
     for oriented in reads.seqs.chunks_exact(4).take(80_000) {
-        let mut matched = HashMap::<usize, HashSet<usize>>::new();
+        for loci in matched.values_mut() {
+            loci.clear();
+        }
         for read in [&oriented[0], &oriented[2]] {
             if read.len() < K {
                 continue;
@@ -28,13 +34,13 @@ pub(super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -> Statisti
                 }
             }
         }
-        for (candidate, loci) in matched {
+        for (candidate, loci) in &matched {
             if loci.len() < 2 {
                 continue;
             }
-            pairs[candidate] += 1;
-            for locus in loci {
-                depth[candidate][locus] += 1;
+            pairs[*candidate] += 1;
+            for &locus in loci {
+                depth[*candidate][locus] += 1;
             }
         }
     }
