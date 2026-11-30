@@ -578,7 +578,7 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
             # and the re-snapshot must not silently authorize finalization.
             if (controller_check is not None
                     and not controller_check(proof_table)):
-                raise
+                raise exc
             absence = None
             if group_absence_proven(bound, proof_table):
                 absence = {"observed_absent": True,
@@ -592,7 +592,7 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                                "quiescent_zombies": proof.get("quiescent_zombies"),
                                "resnapshot": True}
             if absence is None:
-                raise
+                raise exc
             return {"state": "natural_exit", "rss": None, "members": 0,
                     "identity": None, "absence_proof": absence}
     cid = bound["cid"]

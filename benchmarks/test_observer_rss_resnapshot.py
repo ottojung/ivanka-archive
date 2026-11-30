@@ -103,9 +103,9 @@ class ObserverRssResnapshotTest(unittest.TestCase):
         with self.assertRaises(GuardExceeded) as caught:
             self.check(self.bound(), self.gap_table(), self.gap_table(),
                        resnapshot=snapshot)
-        self.assertEqual(caught.exception.reason, "measurement_unavailable")
-        # One retry sample consumed a hard failure; only the proof snapshot
-        # follows. No identity-drift retry occurred.
+        self.assertEqual(caught.exception.reason, "identity_lost")
+        # One retry sample observed identity_lost; the proof snapshot could not
+        # establish exact absence/quiescence, so the violation is not erased.
         self.assertEqual(len(calls), 2)
 
     def test_pilot_gap_is_never_resampled(self):
@@ -262,3 +262,22 @@ if __name__ == "__main__":
                        resnapshot=snapshot, deadline_expired=deadline)
         self.assertEqual(caught.exception.reason, "wall_limit")
         self.assertEqual(len(calls), 1)
+
+    def test_retry_identity_lost_reason_preserved_when_controller_missing(self):
+        # Review reproduction: retry observes identity_lost, finalization cannot
+        # prove absence and controller is absent on proof snapshot. The raised
+        # reason must remain identity_lost, never the original measurement gap.
+        calls = []
+
+        def snapshot():
+            calls.append(len(calls))
+            if calls[-1] == 0:
+                return {100: rec(100, starttime=999, pid_ns=7, pgid=100, rss=1000),
+                        4242: self.controller()}
+            return {100: rec(100, starttime=999, pid_ns=7, pgid=100, rss=1000)}
+
+        with self.assertRaises(GuardExceeded) as caught:
+            self.check(self.bound(), self.gap_table(), self.gap_table(),
+                       resnapshot=snapshot)
+        self.assertEqual(caught.exception.reason, "identity_lost")
+        self.assertEqual(len(calls), 2)
