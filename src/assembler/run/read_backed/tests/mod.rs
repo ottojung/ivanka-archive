@@ -1,4 +1,6 @@
-use super::{index, island, output, ranking, scoring, tiling, trimming, Reads, K};
+use super::{
+    circle, from_sequences, index, island, output, ranking, scoring, tiling, trimming, Reads, K,
+};
 mod independent_cases;
 mod junction_cases;
 mod junction_output_cases;
@@ -6,8 +8,8 @@ mod pair_masks;
 mod private_branch_cases;
 mod private_evidence_cases;
 mod ranking_cases;
+mod terminal;
 mod tiling_cases;
-mod trimming_cases;
 
 fn private_stats(coverage: Vec<usize>, depth: Vec<Vec<u32>>) -> scoring::Statistics {
     let masks = [vec![3u16; 700], vec![2; 300]].concat();
@@ -33,9 +35,7 @@ fn primary() -> Vec<u8> {
 }
 
 fn branch(private_bases: usize) -> Vec<u8> {
-    let mut seq = vec![b'A'; 4000 - private_bases];
-    seq.extend(vec![b'G'; private_bases]);
-    seq
+    [vec![b'A'; 4000 - private_bases], vec![b'G'; private_bases]].concat()
 }
 
 fn reverse(seq: &[u8]) -> Vec<u8> {

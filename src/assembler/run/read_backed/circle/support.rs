@@ -1,9 +1,9 @@
 use super::{encode, Reads, K};
 pub(super) const SPAN: usize = 125;
 
-/// A sampled original read must cover the *whole* long window.
+/// A sampled original read must cover the *whole* window.
 pub(super) fn present(window: &[u8], reads: &Reads) -> bool {
-    if window.len() != SPAN {
+    if window.len() < 48 + K {
         return false;
     }
     // Twelve consecutive anchors cover every phase of the read index.
@@ -18,7 +18,7 @@ pub(super) fn present(window: &[u8], reads: &Reads) -> bool {
             let Some(start) = usize::from(hit.pos).checked_sub(offset) else {
                 continue;
             };
-            if reads.seqs[hit.read as usize].get(start..start + SPAN) == Some(window) {
+            if reads.seqs[hit.read as usize].get(start..start + window.len()) == Some(window) {
                 return true;
             }
         }

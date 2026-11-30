@@ -10,6 +10,8 @@ mod tests;
 mod tiling;
 mod trimming;
 
+#[cfg(test)]
+pub(super) use super::from_sequences;
 use super::{encode, Reads, K};
 use std::io;
 

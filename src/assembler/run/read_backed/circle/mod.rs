@@ -3,6 +3,7 @@ mod overlap;
 mod rotate;
 mod seam;
 mod support;
+mod terminal;
 #[cfg(test)]
 mod test_junction;
 #[cfg(test)]
@@ -11,8 +12,27 @@ mod test_variable;
 mod tests;
 
 use super::{encode, Reads, K};
+pub(super) use terminal::terminal_prefix_trim;
 const MAX_OVERLAP: usize = 512;
 const MIN_OVERLAP: usize = 256;
+
+/// Repair a component unless an unsupported internal join selected the flanks.
+/// The original component sequence is preserved whenever repair is skipped.
+pub(super) fn repair_or_native(
+    native: &[u8],
+    depth: &[u32],
+    reads: &Reads,
+    skip: bool,
+) -> Option<(Vec<u8>, Vec<u32>)> {
+    if skip {
+        return None;
+    }
+    let repaired = repair(native, depth, reads);
+    if repaired.is_some() {
+        eprintln!("IVANKA_READ_BACKED_REOPENED_CYCLE len={}", native.len());
+    }
+    repaired
+}
 
 /// Reopen a repeated closed path where original reads reject one adjacency.
 pub(super) fn repair(sequence: &[u8], depth: &[u32], reads: &Reads) -> Option<(Vec<u8>, Vec<u32>)> {

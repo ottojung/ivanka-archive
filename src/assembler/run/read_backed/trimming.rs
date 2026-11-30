@@ -19,6 +19,21 @@ pub(super) fn bounds(sequence: &[u8], depth: &[u32]) -> (usize, usize) {
     clip(sequence.len(), first, last)
 }
 
+/// Apply a read-derived terminal-prefix trim to a rendered component.
+/// Depth is shifted with the sequence so island and tiling stay aligned.
+pub(super) fn terminal_prefix<'a>(
+    sequence: &'a [u8],
+    depth: &'a [u32],
+    trim: usize,
+) -> (&'a [u8], &'a [u32]) {
+    if trim > 0 && trim < sequence.len() {
+        let end = sequence.len().saturating_sub(K - 1).min(depth.len());
+        (&sequence[trim..], &depth[trim.min(depth.len())..end])
+    } else {
+        (sequence, depth)
+    }
+}
+
 pub(super) fn clip(length: usize, first: usize, last: usize) -> (usize, usize) {
     let left = if first >= 1024 {
         first.saturating_sub(512)
