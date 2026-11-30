@@ -1,3 +1,7 @@
+mod index;
+#[cfg(test)]
+mod tests;
+
 /// A closed path repeats an exact suffix at its beginning.
 pub(super) fn length(sequence: &[u8], min: usize, max: usize) -> Option<usize> {
     (min..=max.min(sequence.len() / 2))
@@ -19,21 +23,9 @@ pub(crate) fn detect(seq: &[u8], reads: &Reads) -> Option<(usize, usize)> {
     if seq.len() < MIN_LEN || keys.len() <= floor + K {
         return None;
     }
-    let mut best = None;
-    for period in floor..keys.len() - MIN_PERIOD {
-        let support = (0..keys.len() - period)
-            .step_by(STRIDE)
-            .filter(|&i| {
-                keys[i] == keys[i + period]
-                    && reads.seed_counts.get(&keys[i]).is_some_and(|&v| v >= 3)
-            })
-            .count()
-            * STRIDE;
-        if support >= 128 && best.map_or(true, |(_, s)| support > s) {
-            best = Some((period, support));
-        }
-    }
-    best
+    index::strongest(&keys, floor, keys.len() - MIN_PERIOD, |key| {
+        reads.seed_counts.get(&key).is_some_and(|&v| v >= 3)
+    })
 }
 
 pub(crate) fn windows(len: usize, period: usize) -> Vec<(usize, usize)> {
