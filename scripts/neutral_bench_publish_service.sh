@@ -130,10 +130,14 @@ while :; do
     # receipt root is read-only; a coordinator must supply the exact registry.
     if [ -n "$REMAP_PUBLICATION_REGISTRY" ] &&
        [ -d "$PX_ROOT/remap/receipts" ]; then
-      PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
-        benchmarks.assembler_bench.remap_cohort_publication \
-        --site "$WEB/site/bench" --root "$PX_ROOT" \
-        --registry "$REMAP_PUBLICATION_REGISTRY"
+      if ! PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
+           benchmarks.assembler_bench.remap_cohort_publication \
+           --site "$WEB/site/bench" --root "$PX_ROOT" \
+           --registry "$REMAP_PUBLICATION_REGISTRY"; then
+        # An optional receipt publication must not stop ordinary measured
+        # data or the image-identity import; the stderr trace remains in the log.
+        echo "REMAP_PUBLICATION_UNAVAILABLE $(date -u +%FT%TZ)"
+      fi
     fi
 
     # Source-attested resource evidence, scrubbed at the publication boundary.

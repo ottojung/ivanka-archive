@@ -136,6 +136,7 @@ class NeutralLivePublicationTests(unittest.TestCase):
         self.assertIn("resource_policy_neutral", script)
         self.assertIn("public_vocabulary", script)
         self.assertIn("publish-neutral", script)
+        self.assertIn("REMAP_PUBLICATION_UNAVAILABLE", script)
         self.assertIn("px_identity_inventory", script)
         self.assertIn("--identity-preflight $IDENTITY_INVENTORY", script)
         self.assertIn("--identity-receipts $PX_ROOT/receipts", script)
