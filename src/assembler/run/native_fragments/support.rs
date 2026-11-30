@@ -19,18 +19,16 @@ pub(super) const MIN_SHARE_DENOMINATOR: usize = 100;
 /// only surviving candidates are copied by the caller.
 pub(super) fn ranked(reads: &Reads) -> Vec<(Vec<u8>, usize)> {
     let (support, total) = rank::counts(reads);
-    let mates = rank::pairs(reads);
     let mut candidates = support
         .into_iter()
-        .filter(|&(id, (_, n))| {
+        .filter(|&(id, (_, _, n))| {
             n >= MIN_SUPPORT
                 && n.saturating_mul(MIN_SHARE_DENOMINATOR)
                     >= total.saturating_mul(MIN_SHARE_NUMERATOR)
                 && rank::has_kmers(id)
         })
-        .flat_map(|(id, (original, n))| {
-            let mate = mates.get(id).map(|&(_, mate)| mate);
-            let merged = rank::merge(original, mate);
+        .flat_map(|(_, (original, mate, n))| {
+            let merged = rank::merge(original, Some(mate));
             if merged.as_slice() == original {
                 vec![(merged, n)]
             } else {

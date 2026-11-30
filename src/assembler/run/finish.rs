@@ -16,7 +16,7 @@ pub(super) fn write(
     skip_matching_seeds: Option<&str>,
 ) -> Result<usize, Box<dyn Error>> {
     let super::prepare::Prepared {
-        reads,
+        mut reads,
         contigs,
         support: supporting_counts,
         protected: protected_seed_count,
@@ -43,7 +43,9 @@ pub(super) fn write(
         append_preserving_diversity(&mut contigs, rescue, max, protected_seed_count);
     }
     if skip_matching_seeds.is_some() {
-        super::native_fragments::retain(&mut contigs, &reads, max, skip_matching_seeds)?;
+        // Seeded output no longer extends contigs. Drop the hit index and
+        // memoized extension results before allocating fragment-pair support.
+        super::native_fragments::retain_seeded(&mut contigs, &mut reads, max, skip_matching_seeds)?;
     }
     let count = super::write_results::write(out, &contigs, &reads, standard, skip_matching_seeds)?;
     if let Some(path) = audit_path {
