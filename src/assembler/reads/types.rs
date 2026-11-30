@@ -9,7 +9,14 @@ pub(crate) struct Hit {
 }
 
 pub(crate) type ReadOverhangs = (Vec<Vec<u8>>, Vec<u32>);
-pub(crate) type OverhangCache = RefCell<HashMap<Vec<u8>, Rc<ReadOverhangs>>>;
+pub(crate) type OverhangCache = RefCell<CacheStorage>;
+
+// Capacity accounting bounds only cached payload, never assembly evidence.
+#[derive(Default)]
+pub(crate) struct CacheStorage {
+    pub(super) entries: HashMap<Vec<u8>, Rc<ReadOverhangs>>,
+    pub(super) bytes: usize,
+}
 
 pub(crate) struct Reads {
     // Each read and its reverse complement have different index IDs.

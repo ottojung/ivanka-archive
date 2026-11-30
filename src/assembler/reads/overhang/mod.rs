@@ -1,5 +1,5 @@
 use super::dna::{encode, K};
-use super::types::Reads;
+use super::types::{CacheStorage, ReadOverhangs, Reads};
 mod cache;
 mod scan;
 #[cfg(test)]

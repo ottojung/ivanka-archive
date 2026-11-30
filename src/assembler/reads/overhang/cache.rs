@@ -1,7 +1,8 @@
 #[cfg(test)]
 use super::build_index;
-use super::Reads;
+use super::{CacheStorage, ReadOverhangs, Reads};
 use std::rc::Rc;
+mod storage;
 impl Reads {
     // Any extending read overlaps fewer than max_read_len bases, so all
     // successful anchors depend only on this exact suffix (or the whole
@@ -17,10 +18,7 @@ impl Reads {
             return value;
         }
         let mut cache = self.overhang_cache.borrow_mut();
-        if cache.len() >= 256 {
-            cache.clear();
-        }
-        cache.insert(key.to_vec(), Rc::clone(&value));
+        cache.remember(key, &value);
         value
     }
 }
