@@ -2,49 +2,52 @@ use super::{scan, Hit};
 use std::collections::HashMap;
 use std::ops::Range;
 
-/// Store the ordered hits for each key in one contiguous allocation. Counting
-/// first avoids per-key vector capacity slack and allocation overhead.
-#[derive(Default)]
+mod narrow;
+#[cfg(test)]
+mod tests;
+mod wide;
+
+// Most libraries fit in 32-bit hit offsets. Retain the old wide representation
+// for inputs exceeding that range, rather than imposing a new CLI limit.
+enum Ranges {
+    Narrow(HashMap<u64, Range<u32>>),
+    Wide(HashMap<u64, Range<usize>>),
+}
+
 pub(crate) struct HitIndex {
-    ranges: HashMap<u64, Range<usize>>,
+    ranges: Ranges,
     hits: Vec<Hit>,
 }
+
+impl Default for HitIndex {
+    fn default() -> Self {
+        Self {
+            ranges: Ranges::Narrow(HashMap::new()),
+            hits: Vec::new(),
+        }
+    }
+}
+
 impl HitIndex {
     pub(super) fn build(seqs: &[Vec<u8>]) -> Self {
-        let mut ranges = HashMap::<u64, Range<usize>>::new();
-        scan::scan(seqs, |key, _| ranges.entry(key).or_default().end += 1);
-        let mut total = 0usize;
-        for range in ranges.values_mut() {
-            let count = range.end;
-            *range = total..total;
-            total += count;
-        }
-        let mut hits = vec![Hit { read: 0, pos: 0 }; total];
-        // Per-key cursor advances in exactly the original scan order.
-        scan::scan(seqs, |key, hit| {
-            let range = ranges.get_mut(&key).expect("first pass counts every hit");
-            hits[range.end] = hit;
-            range.end += 1;
-        });
-        Self { ranges, hits }
+        Self::with_limit(seqs, u32::MAX)
+    }
+    fn with_limit(seqs: &[Vec<u8>], limit: u32) -> Self {
+        narrow::build(seqs, limit).unwrap_or_else(|| wide::build(seqs))
     }
 
     pub(crate) fn get(&self, key: &u64) -> Option<&[Hit]> {
-        self.ranges.get(key).map(|r| &self.hits[r.clone()])
+        let range = match &self.ranges {
+            Ranges::Narrow(map) => map.get(key).map(|r| r.start as usize..r.end as usize),
+            Ranges::Wide(map) => map.get(key).cloned(),
+        }?;
+        Some(&self.hits[range])
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.ranges.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_entries(entries: HashMap<u64, Vec<Hit>>) -> Self {
-        let mut result = Self::default();
-        for (key, hits) in entries {
-            let start = result.hits.len();
-            result.hits.extend(hits);
-            result.ranges.insert(key, start..result.hits.len());
+        match &self.ranges {
+            Ranges::Narrow(map) => map.len(),
+            Ranges::Wide(map) => map.len(),
         }
-        result
     }
 }
