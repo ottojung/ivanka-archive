@@ -20,7 +20,18 @@ def rss(table, binding):
     """Builds share the host PID namespace: use identity + PPID descendants."""
     pid = identity.locate(binding["fingerprint"], table,
                           bound_pid=binding.get("pid"))
-    return tree.rss_bytes(table, tree.descendants(table, pid))
+    # The bound launcher is the root of the sampled tree. It must have a real
+    # RSS observation; allowing exited children must never let the root itself
+    # be skipped merely because a descendant still has a readable RSS.
+    root = table.get(pid)
+    if (root is None or root.get("pid") != pid
+            or root.get("rss") is None):
+        raise GuardExceeded("measurement_unavailable")
+    # Build-only: a short-lived compiler child may exit between /proc reads.
+    # Drop only same-PID records whose two stat reads prove the same starttime
+    # and a Z/X/x exit; a live child with unreadable VmRSS still fails closed.
+    return tree.rss_bytes(table, tree.descendants(table, pid),
+                          allow_exited=True)
 
 
 def stop_group(binding, proc_handle, timeout=5):
