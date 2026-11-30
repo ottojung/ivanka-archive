@@ -604,12 +604,13 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                             "finalization_resnapshots": count}
                 return None
 
-            # Only a DIRECT build-mode identity_lost may consume extra
-            # finalization reads: a fast build's leader can be reaped while
-            # its controller is still tearing the group down. Retry-origin
-            # identity_lost, pilot arms and repeated measurement gaps keep the
-            # original single-snapshot fail-fast behaviour and exact counts.
-            bounded_finalization = (build_mode and exc.reason == "identity_lost"
+            # Build-mode finalization may consume bounded fresh reads for a
+            # direct identity_lost OR a repeated measurement gap: a fast COPY
+            # group can still be tearing down while the observer samples a
+            # transient missing RSS. Retry-origin identity_lost, pilot arms
+            # and non-build groups keep the original fail-fast behaviour.
+            bounded_finalization = (build_mode
+                                    and exc.reason in BUILD_GROUP_FINALIZATION_REASONS
                                     and not retry_identity_lost)
             finalization_resnapshots = 0
             while True:
@@ -621,6 +622,23 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                 if (controller_check is not None
                         and not controller_check(proof_table)):
                     raise exc
+                # A fresh table may show the exact group still live and
+                # measurable during a measurement gap. That is a real
+                # observation, never a fabricated RSS value; only
+                # verify_group_bound may produce a sample. A direct
+                # identity_lost keeps its original proof-only finalization.
+                if exc.reason == "measurement_unavailable" and not retry_identity_lost:
+                    try:
+                        measured = verify_group_bound(bound, proof_table)
+                    except GuardExceeded as retry_exc:
+                        if retry_exc.reason == "identity_lost":
+                            retry_identity_lost = True
+                        elif (retry_exc.reason not in BUILD_GROUP_FINALIZATION_REASONS
+                              and retry_exc.reason != exc.reason):
+                            raise retry_exc
+                    else:
+                        return dict(measured,
+                                    observer_finalization_resnapshots=finalization_resnapshots)
                 absence = proof_for(proof_table, finalization_resnapshots)
                 if absence is not None:
                     break
@@ -630,6 +648,8 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                 finalization_resnapshots += 1
                 time.sleep(0.05)
             if absence is None:
+                if retry_identity_lost:
+                    raise GuardExceeded("identity_lost")
                 raise exc
             return {"state": "natural_exit", "rss": None, "members": 0,
                     "identity": None, "absence_proof": absence}
