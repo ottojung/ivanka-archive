@@ -78,10 +78,16 @@ def build_cohort_publication(*, report, registry, deliveries):
     """
     if not isinstance(deliveries, dict) or not deliveries:
         raise ValueError("no remap cohort deliveries supplied")
-    if set(deliveries) - set(COHORTS) or any(
-            not isinstance(deliveries[cohort], dict)
-            for cohort in deliveries):
+    if set(deliveries) - set(COHORTS):
         raise ValueError("invalid remap cohort delivery")
+    for cohort in deliveries:
+        value = deliveries[cohort]
+        if isinstance(value, dict):
+            continue
+        if (not isinstance(value, list)
+                or not value
+                or any(not isinstance(item, dict) for item in value)):
+            raise ValueError("invalid remap cohort delivery")
 
     before_digest = _digest(_decision_view(report))
     psi_before = copy.deepcopy(report.get("psi", {}))
@@ -92,17 +98,23 @@ def build_cohort_publication(*, report, registry, deliveries):
     for cohort in COHORTS:
         if cohort not in deliveries:
             continue
-        delivery = deliveries[cohort]
-        run_id = delivery.get("run_id")
-        rows = runner.build_rows(
-            delivery.get("receipts", []), run_id=run_id, cohort=cohort)
-        display.validate_rows(rows)
-        mapping = ctl.attested_input_mapping(delivery.get("plans", []))
-        ctl.require_independent_attested_mapping(mapping, rows)
-        merged, joined = display.merge_diagnostic_report(
-            merged, registry, rows, attested_inputs=mapping)
-        summaries.append(_cohort_summary(cohort, run_id, rows, joined))
-        total += len(rows["cases"])
+        cohort_deliveries = deliveries[cohort]
+        if isinstance(cohort_deliveries, dict):
+            cohort_deliveries = [cohort_deliveries]
+        if (not isinstance(cohort_deliveries, list)
+                or any(not isinstance(item, dict) for item in cohort_deliveries)):
+            raise ValueError("invalid remap cohort delivery")
+        for delivery in cohort_deliveries:
+            run_id = delivery.get("run_id")
+            rows = runner.build_rows(
+                delivery.get("receipts", []), run_id=run_id, cohort=cohort)
+            display.validate_rows(rows)
+            mapping = ctl.attested_input_mapping(delivery.get("plans", []))
+            ctl.require_independent_attested_mapping(mapping, rows)
+            merged, joined = display.merge_diagnostic_report(
+                merged, registry, rows, attested_inputs=mapping)
+            summaries.append(_cohort_summary(cohort, run_id, rows, joined))
+            total += len(rows["cases"])
 
     # The public report may gain diagnostic arms; nothing else may change.
     if _digest(_decision_view(merged)) != before_digest:
@@ -188,13 +200,12 @@ def load_deliveries(root):
         group["plans"].append(plan)
         receipt_files[alias] = _file_digest(path)
 
-    runs_by_cohort = {}
-    for cohort, run_id in groups:
-        seen = runs_by_cohort.setdefault(cohort, set())
-        seen.add(run_id)
-        if len(seen) > 1:
-            raise ValueError("cohort has more than one remap run identity")
-    deliveries = {key[0]: value for key, value in groups.items()}
+    # Incremental publication may add cases from distinct attempt IDs in the
+    # same cohort. Each (cohort, run_id) group stays independently bound and
+    # is merged additively; per-case conflicts still fail closed.
+    deliveries = {}
+    for (cohort, _run_id), value in groups.items():
+        deliveries.setdefault(cohort, []).append(value)
     return deliveries, {"receipt_files": receipt_files,
                         "plan_files": plan_files}
 

@@ -602,13 +602,9 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
         same_run = [m for m in methods
                     if m.get("id") == TOOL_ID
                     and m.get("run_id") == rows["run_id"]]
-        other_run_same_cohort = [
-            m for m in methods
-            if m.get("id") == TOOL_ID and m.get("cohort") == rows["cohort"]
-            and m.get("run_id") != rows["run_id"]]
-        if other_run_same_cohort:
-            # One cohort cannot advertise two different remap run identities.
-            raise ValueError("remap diagnostic method already present for cohort")
+        # Incremental publication may add receipts from distinct case attempts;
+        # each attempt keeps its own run identity and rows digest. Conflicts are
+        # rejected per case below, never by silently overwriting a value.
         index = {}
         for sample in run.get("samples", []):
             alias = sample.get("alias", "")

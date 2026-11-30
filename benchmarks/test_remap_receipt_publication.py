@@ -3,6 +3,7 @@
 The staged-site test copies the repository's public site into a temp dir and
 never writes to the live site or to the canonical receipt root.
 """
+import copy
 import hashlib
 import json
 import shutil
@@ -18,7 +19,8 @@ from assembler_bench import remap_runner as runner
 from assembler_bench import site_build
 
 from benchmarks.test_remap_cohort_publication import (
-    make_delivery, make_registry, make_report as make_public_report)
+    make_cases, make_delivery, make_registry, make_report as make_public_report,
+    measured_receipt)
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site" / "bench"
@@ -64,7 +66,8 @@ class ReceiptDiscoveryTests(unittest.TestCase):
     def test_receipt_is_joined_to_its_attested_plan(self):
         deliveries, files = pub.load_deliveries(self.root)
         self.assertEqual(list(deliveries), ["real"])
-        group = deliveries["real"]
+        self.assertEqual(len(deliveries["real"]), 1)
+        group = deliveries["real"][0]
         self.assertEqual(group["run_id"], self.delivery["run_id"])
         self.assertEqual([item["alias"] for item in group["receipts"]],
                          ["R001"])
@@ -95,7 +98,7 @@ class ReceiptDiscoveryTests(unittest.TestCase):
         deliveries, files = pub.load_deliveries(self.root)
         self.assertEqual(set(deliveries), {"real", "synthetic"})
         self.assertEqual([item["alias"] for item in
-                          deliveries["synthetic"]["receipts"]], ["H001"])
+                          deliveries["synthetic"][0]["receipts"]], ["H001"])
         self.assertEqual(
             files["receipt_files"]["H001"],
             hashlib.sha256((self.root / "remap/receipts/H001.json").read_bytes()
@@ -140,13 +143,14 @@ class PublicationRegistryTests(unittest.TestCase):
         write_json(self.root / "remap/receipts/R001.json", self.receipt)
         write_json(self.root / "remap/attempts/R001/plan.json", self.plan)
         deliveries, _ = pub.load_deliveries(self.root)
-        mapping = ctl.attested_input_mapping(deliveries["real"]["plans"])
+        group = deliveries["real"][0]
+        mapping = ctl.attested_input_mapping(group["plans"])
         with self.assertRaisesRegex(ValueError, "different cohort manifest"):
             display.merge_diagnostic_report(
-                make_public_report(deliveries), self.registry,
+                make_public_report({"real": group}), self.registry,
                 runner.build_rows(
-                    deliveries["real"]["receipts"],
-                    run_id=deliveries["real"]["run_id"], cohort="real"),
+                    group["receipts"],
+                    run_id=group["run_id"], cohort="real"),
                 attested_inputs=mapping)
 
 
@@ -377,6 +381,71 @@ class CoordinatorConfigTests(unittest.TestCase):
         path.write_text(json.dumps(grant))
         with self.assertRaisesRegex(ValueError, "frozen scoring panel"):
             service._grant("R001")
+
+
+class IncrementalDistinctRunPublicationTests(unittest.TestCase):
+    """Distinct attempt IDs must publish incrementally without changing old rows."""
+
+    def _delivery(self, root, cohort, alias, token, manifest, status="measured"):
+        case = make_cases(root / token / cohort, cohort, [alias])[0]
+        stamp = f"20261127T1200{token[-2:]}Z"
+        plan = runner.plan_case(case, manifest, stamp=stamp, token=token)
+        receipt = (measured_receipt(plan) if status == "measured"
+                   else runner.build_receipt(
+                       plan, status=status, failure_reason=f"typed-{status}"))
+        return {"run_id": plan["run_id"], "receipts": [receipt], "plans": [plan]}
+
+    def test_incremental_distinct_attempt_ids_preserve_old_cases(self):
+        with tempfile.TemporaryDirectory(prefix="remap-incr-") as td:
+            root = Path(td)
+            real_cases = [make_cases(root / "shared/real", "real", [a])[0]
+                          for a in ("R001", "R002", "R003")]
+            synth_cases = [make_cases(root / "shared/synthetic", "synthetic", ["H001"])[0]]
+            real_manifest = runner.input_manifest(real_cases)
+            synth_manifest = runner.input_manifest(synth_cases)
+            d1 = self._delivery(root, "real", "R001", "token01", real_manifest)
+            d2 = self._delivery(root, "real", "R002", "token02", real_manifest)
+            d3 = self._delivery(root, "real", "R003", "token03", real_manifest)
+            dh = self._delivery(root, "synthetic", "H001", "token04", synth_manifest)
+            report = make_public_report({"real": d1, "synthetic": dh})
+            for alias in ("R002", "R003"):
+                report["runs"][0]["samples"].append({
+                    "alias": alias, "score": {}, "seconds": {},
+                    "diagnostics": {}, "failures": [], "outcome": "success"})
+                report["runs"][0]["expected_sample_count"] += 1
+                report["runs"][0]["sample_count"] += 1
+            registry = make_registry({"real": d1, "synthetic": dh})
+            registry["inputs"]["real"] = real_manifest
+            registry["inputs"]["synthetic"] = synth_manifest
+
+            merged = copy.deepcopy(report)
+            r001_digest = None
+            for step, subset in enumerate([
+                    {"real": [d1]},
+                    {"real": [d1, d2]},
+                    {"real": [d1, d2, d3]},
+                    {"real": [d1, d2, d3], "synthetic": [dh]}], start=1):
+                artifact = pub.build_cohort_publication(
+                    report=merged, registry=registry, deliveries=subset)
+                merged = artifact["report"]
+                self.assertTrue(artifact["invariance_proven"])
+                self.assertTrue(artifact["psi_unchanged"])
+                real_run = next(r for r in merged["runs"] if r["cohort"] == "real")
+                r001 = next(s for s in real_run["samples"] if s["alias"] == "R001")
+                digest = hashlib.sha256(json.dumps(
+                    r001, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                if r001_digest is None:
+                    r001_digest = digest
+                    self.assertEqual(r001["score"][runner.TOOL_ID], 12.5)
+                else:
+                    self.assertEqual(digest, r001_digest,
+                                     "R001 changed at incremental step %s" % step)
+            real_run = next(r for r in merged["runs"] if r["cohort"] == "real")
+            self.assertEqual(real_run["samples"][0]["score"][runner.TOOL_ID], 12.5)
+            self.assertEqual(real_run["samples"][1]["score"][runner.TOOL_ID], 12.5)
+            self.assertEqual(real_run["samples"][2]["score"][runner.TOOL_ID], 12.5)
+            synth_run = next(r for r in merged["runs"] if r["cohort"] == "synthetic")
+            self.assertEqual(synth_run["samples"][0]["score"][runner.TOOL_ID], 12.5)
 
 
 if __name__ == "__main__":
