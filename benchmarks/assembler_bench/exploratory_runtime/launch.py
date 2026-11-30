@@ -3,6 +3,7 @@ import fcntl
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -18,6 +19,22 @@ from .monitor import attest, watch
 from .pilot import bind_pilot, prove_pilot_absent, stop_pilot
 from .setup import prepare
 from .terminate import group
+
+
+class ControllerInterrupted(Exception):
+    """The controller was asked to stop while it owned a durable lease.
+
+    A graceful SIGTERM/SIGINT (s6 restart, coordinator cutover) must not skip
+    the lease-accounting ``finally`` in :func:`operate`. Converting the signal
+    into this exception keeps the arm a genuine failure and lets the existing
+    fail-closed cleanup and receipt path run. SIGKILL cannot be handled; a
+    hard-killed controller is covered by guard-native lease reconciliation on
+    the next admission, never by a fabricated receipt.
+    """
+
+    def __init__(self, signame):
+        super().__init__(signame)
+        self.signame = signame
 
 
 def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
@@ -98,6 +115,31 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
                 cfg["cidfile"] = cidfile
                 cfg["env"] = env
             teardown_proof = None
+            interrupted = False
+
+            previous_handlers = {}
+
+            def _on_controller_signal(signum, _frame):
+                # Never let a graceful stop bypass the local finally that
+                # accounts for the durable lease and writes the terminal
+                # receipt. The signal becomes a recorded fail-closed reason.
+                try:
+                    name = signal.Signals(signum).name
+                except ValueError:
+                    name = str(signum)
+                raise ControllerInterrupted(name)
+
+            for _sig in (signal.SIGTERM, signal.SIGINT):
+                try:
+                    previous_handlers[_sig] = signal.signal(_sig,
+                                                            _on_controller_signal)
+                except (ValueError, OSError):
+                    # No signal support in this context (e.g. non-main
+                    # thread); the guard-native lease path remains binding.
+                    for _restored, _previous in previous_handlers.items():
+                        signal.signal(_restored, _previous)
+                    previous_handlers.clear()
+                    break
 
             def on_bind(bound):
                 # Keep the exact CID in both the receipt and the durable lease
@@ -139,6 +181,14 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
                 if teardown_proof is None and (cidfile is not None or mode == "build"):
                     state["status"] = "failed"
                     state["reason"] = "teardown_unverified"
+            except ControllerInterrupted as exc:
+                # A restart/cutover signal is a genuine interruption, never a
+                # completed arm. The lease is reconciled in the finally block
+                # after the monitored group is reaped; a live child must never
+                # be declared absent just because its controller was stopped.
+                interrupted = True
+                state["status"] = "killed"
+                state["reason"] = "controller_interrupted:" + exc.signame
             except GuardExceeded as exc:
                 state["status"], state["reason"] = "killed", str(exc)
                 # A killed arm keeps its genuine peak and teardown record;
@@ -166,6 +216,8 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
                     if isinstance(cause, subprocess.CalledProcessError) and cause.stderr:
                         state["measurement_stderr_tail"] = str(cause.stderr)[-320:]
             finally:
+                for _sig, _previous in previous_handlers.items():
+                    signal.signal(_sig, _previous)
                 state["exit_code"] = group(proc)
                 if cidfile is not None:
                     cid = state.get("bound_cid")
@@ -224,18 +276,40 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
                 else:
                     state["job_temp_cleanup"] = {
                         "removed": False, "reason": "teardown_unverified"}
+                if interrupted:
+                    # Only the existing guard reconciliation may close a lease
+                    # after an interrupted controller. It records a `reconciled`
+                    # event solely for exact resources it proves absent; every
+                    # blocked or unknown lease keeps blocking admission.
+                    try:
+                        state["interruption_reconcile"] = lease.reconcile(
+                            root, guard_env, snapshot=process_snapshot.snapshot)
+                    except Exception as reconc_exc:
+                        state["interruption_reconcile_error"] = str(reconc_exc)[:200]
                 # Close the durable lease only after teardown is proven. An
                 # unverified teardown leaves it active so startup reconciliation
                 # refuses the next admission until an owner reconciles it.
                 if teardown_ok:
                     cid = (state.get("bound_cid")
                            or (state.get("pilot_cleanup") or {}).get("pilot_container_id"))
-                    lease.release(root, ident, cid=cid,
-                                  proof=(state.get("pilot_cleanup")
-                                         or state.get("orphan_cleanup")
-                                         or state.get("guard_result")))
+                    try:
+                        lease.release(root, ident, cid=cid,
+                                      proof=(state.get("pilot_cleanup")
+                                             or state.get("orphan_cleanup")
+                                             or state.get("guard_result")))
+                    except GuardExceeded as exc:
+                        # Reconciliation already closed this exact lease via
+                        # the guard protocol; a second release is not a new
+                        # ownership event and must not fail the arm.
+                        if exc.reason != "lease_not_active":
+                            raise
+                        state["lease_release_note"] = "already_closed_by_reconciliation"
                 else:
                     state["lease_state"] = "active_unreleased"
+                report = state.get("interruption_reconcile")
+                if interrupted and isinstance(report, dict):
+                    if ident in {item.get("lease") for item in report.get("closed", [])}:
+                        state["lease_state"] = "reconciled_absent"
                 # A watchdog that fail-closed and tore down this arm must never
                 # leave a "finished" receipt, even if the launcher itself
                 # exited cleanly before the observer acted.
