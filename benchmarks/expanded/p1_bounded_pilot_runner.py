@@ -336,7 +336,7 @@ COPY_OVERLAY_ADMISSION_DIGESTS = {
     # the change only attaches measurement_detail to existing fail-closed
     # GuardExceeded paths and never relaxes a decision.
     "build": ("fail_closed_guard/build.py",
-              "b923065393028f756ace62ac68d9ea838cba0fdda56196a3bbf131fb8f4ee28e"),
+              "0013dc2b52920fa900f55524b63a3762de7afaba817a738c2ba754bde9a80edc"),
     "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
                      "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d"),
 }
@@ -1356,7 +1356,7 @@ def run_case(*, case_id, role, case_dir, destination, image, commit, timer,
         command = command_builder(cidfile)
         execution.command = command
         execution.env = dict(spawn_env)
-        execution.spawn(cidfile, spawn_env, timeout=spawn_timeout)
+        return execution.spawn(cidfile, spawn_env, timeout=spawn_timeout)
 
     # PR527 guard owns the real durable heartbeat (before_spawn / bound /
     # refresh). No caller-supplied heartbeat is passed or overridden here.

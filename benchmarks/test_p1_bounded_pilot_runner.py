@@ -348,7 +348,7 @@ class RunCaseTests(unittest.TestCase):
     def _run_case(self, **overrides):
         destination = self.out / "equal_strains-s000"
 
-        def spawn_side_effect(cmd, env=None, stdout=None, stderr=None):
+        def spawn_side_effect(cmd, env=None, stdout=None, stderr=None, **kwargs):
             proc = FakePopen(cmd, env=env, stdout=stdout, stderr=stderr)
             (destination / "timing.json").write_text(json.dumps({
                 "timing_origin": "micall_in_container_monotonic_v1",
@@ -390,6 +390,8 @@ class RunCaseTests(unittest.TestCase):
                               return_value={"ok": True}),
             mock.patch.object(runner.p1_harness.binding, "inspect_pid",
                               return_value=100),
+            mock.patch.object(runner.p1_harness.binding, "inspect_pid_if_live",
+                              return_value=None),
         ):
             return runner.run_case(**kwargs)
 
@@ -442,7 +444,7 @@ class RunCaseTests(unittest.TestCase):
                     "dominant_exact": True,
                     "source": {"per_truth": {"t": {"score": 950}}}}
 
-        def fake_spawn(cmd, env=None, stdout=None, stderr=None):
+        def fake_spawn(cmd, env=None, stdout=None, stderr=None, **kwargs):
             events.append("spawn")
             proc = FakePopen(cmd, env=env, stdout=stdout, stderr=stderr)
             (self.out / "equal_strains-s000" / "timing.json").write_text(
@@ -456,7 +458,9 @@ class RunCaseTests(unittest.TestCase):
                                side_effect=record_eval), \
              mock.patch.object(runner, "_public_diagnostics", return_value={}), \
              mock.patch.object(runner.p1_harness.binding, "inspect_pid",
-                               return_value=100):
+                               return_value=100), \
+             mock.patch.object(runner.p1_harness.binding, "inspect_pid_if_live",
+                               return_value=None):
             row = runner.run_case(
                 case_id="equal_strains-s000", role="residual",
                 case_dir=self.case_dir, destination=destination,
@@ -718,6 +722,78 @@ class PhysicalCanaryTests(unittest.TestCase):
             cmd = runner.build_command(dest, root / "out", IMAGE,
                                        root / "timer.py", "name", "/cidfile")
             runner.assert_reference_blind(cmd)
+
+
+class RunCaseSpawnHandleTests(unittest.TestCase):
+    def test_run_case_spawn_returns_exact_launcher_handle(self):
+        """Regression: run_case spawn must return the Popen handle so the
+        P1 harness can install natural-exit attestation. A missing return
+        left attest_exit unset and turned clean exits into
+        measurement_unavailable."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            case_dir = root / "case"
+            (case_dir / "reads").mkdir(parents=True)
+            (case_dir / "hidden-truth").mkdir()
+            reads = {"reads/R1.fastq.gz": b"R1", "reads/R2.fastq.gz": b"R2",
+                     "hidden-truth/haplotypes.fasta": b">h\nA\n"}
+            for rel, data in reads.items():
+                (case_dir / rel).write_bytes(data)
+            hashes = {rel: runner.sha256(case_dir / rel) for rel in reads}
+            manifest = {
+                "schema": "ivanka.case-runner-manifest.v2",
+                "case_id": "c0", "reads_dir": "reads",
+                "truth_dir": "hidden-truth",
+                "hidden_truth_file": "hidden-truth/haplotypes.fasta",
+                "hidden_truth_sha256": hashes["hidden-truth/haplotypes.fasta"],
+                "hidden_truth_bytes": 4,
+                "sha256": hashes, "score_model_revision": 2,
+                "score_model_source_sha256": "s", "case_pinned_at": "t",
+            }
+            (case_dir / "manifest.json").write_text(json.dumps(manifest))
+            dest = root / "dest"
+            handle = mock.Mock(name="popen-handle")
+            handle.poll.return_value = 0
+            handle.returncode = 0
+            captured = {}
+
+            def fake_run_prospective(*, spawn, **kwargs):
+                captured["spawn"] = spawn
+                got = spawn("/tmp/cidfile", {"A": "1"})
+                captured["spawn_return"] = got
+                raise RuntimeError("stop after spawn capture")
+
+            with mock.patch.object(runner, "CaseExecution") as case_exec_cls:
+                execution = mock.Mock()
+                execution.spawn.return_value = handle
+                execution.running.return_value = False
+                execution.measure.return_value = 0
+                execution.process = handle
+                execution.command = ["podman", "run"]
+                case_exec_cls.return_value = execution
+                with mock.patch.object(runner.p1_harness, "run_prospective",
+                                       side_effect=fake_run_prospective):
+                    with mock.patch.object(runner.guard_stop, "arm"):
+                        row = runner.run_case(
+                            case_id="c0", role="synthetic",
+                            case_dir=case_dir, destination=dest,
+                            image=IMAGE, commit="deadbee",
+                            timer=Path("/timer.py"),
+                            env={}, owner="owner",
+                            lock_path=root / "lock",
+                            stop_path=root / "STOP",
+                            lease_root=root / "leases",
+                            disk_path=root,
+                            watchdog_path=root / "watchdog.json",
+                            watchdog_graphroot=str(root),
+                            case_hashes=hashes)
+
+            self.assertIs(captured["spawn_return"], handle)
+            execution.spawn.assert_called_once_with(
+                "/tmp/cidfile", {"A": "1"}, timeout=60)
+            self.assertIn("RuntimeError", row["result"]["error"])
+            self.assertEqual(row["guard"]["status"], "error")
+
 
 
 if __name__ == "__main__":
