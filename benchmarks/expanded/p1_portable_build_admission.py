@@ -192,12 +192,20 @@ def render_invocations(*, plan_path, receipt_path, receipt_sha, out,
 
 
 def write_receipt(out, *, plan, result, image_digest, operator_confirm,
-                  root=None, verify=True, source_commit=None):
-    """Write a SHA-pinned postbuild receipt from an ACTUAL copy_overlay result."""
+                  root=None, verify=True, source_commit=None, candidate_plan=None):
+    """Write a SHA-pinned postbuild receipt from an ACTUAL copy_overlay result.
+
+    ``plan`` is the copy-overlay build plan (no candidate rows). ``candidate_plan``
+    is the private 2-candidate portable plan used ONLY for row/label lookup.
+    """
     if not isinstance(operator_confirm, str) or not operator_confirm.strip():
         raise ValueError("operator-confirm owner label required")
-    row = candidate_row(plan, source_commit=source_commit) \
-        if source_commit else candidate_row(plan)
+    if candidate_plan is not None:
+        cp = json.loads(Path(candidate_plan).read_text()) if isinstance(candidate_plan, (str, Path)) else candidate_plan
+        runner.verify_portable_plan(cp)
+        row = candidate_row(cp, source_commit=source_commit) if source_commit else candidate_row(cp)
+    else:
+        row = candidate_row(plan, source_commit=source_commit) if source_commit else candidate_row(plan)
     result = Path(result)
     result_sha = runner.sha256(result)
     image = runner.normalize_digest(image_digest)
@@ -265,6 +273,8 @@ def main(argv=None):
             p.add_argument("--operator-confirm", required=True)
             p.add_argument("--source-commit", default=None,
                            help="exact candidate row for multi-candidate plans")
+            p.add_argument("--candidate-plan", default=None,
+                           help="private 2-candidate portable plan for row lookup (not the copy plan)")
         else:
             p.add_argument("--receipt", required=True)
             p.add_argument("--sha256", required=True)
@@ -296,7 +306,7 @@ def main(argv=None):
         receipt = write_receipt(
             args.out, plan=plan, result=args.result,
             image_digest=args.image, operator_confirm=args.operator_confirm,
-            source_commit=args.source_commit)
+            source_commit=args.source_commit, candidate_plan=getattr(args, 'candidate_plan', None))
         print(json.dumps({"path": str(receipt["path"]),
                           "sha256": receipt["sha256"]}, indent=1))
         return 0

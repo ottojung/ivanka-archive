@@ -6,6 +6,12 @@ import time
 from . import identity, proc, tree
 from .errors import GuardExceeded, TeardownError
 
+# A natural-exit finalization may re-read a fast-changing /proc a bounded
+# number of times. The elapsed teardown deadline stays binding; this cap also
+# terminates callers whose injected clock or sleep does not advance (hermetic
+# tests and stalled hosts). It never relaxes proof or authorizes a signal.
+NATURAL_EXIT_RESNAPSHOT_LIMIT = 8
+
 
 def bind_launcher(pid, snapshot=None):
     table = snapshot if snapshot is not None else proc.snapshot()
@@ -84,14 +90,43 @@ def stop_group_by_id(pgid, *, snapshot=None, sleep=None, clock=None,
     take = snapshot if snapshot is not None else proc.snapshot
     deadline = now() + timeout
     table = take()
-    if natural_exit and absent(pgid, table):
-        return {"process_group": pgid, "stopped": True,
-                "method": "natural_exit_absence_proven",
-                "kernel_enforcement": False}
-    if natural_exit and quiesced is not None and quiesced(pgid, table):
-        return {"process_group": pgid, "stopped": True,
-                "method": "natural_exit_quiesced",
-                "kernel_enforcement": False}
+
+    def proven_absent(current):
+        # The bound identity/PGID absence predicate is keyed on immutable
+        # facts. It must never turn an unreadable process record into proof
+        # that the exact owned group is gone.
+        return absent(pgid, current) and not any(
+            isinstance(record, dict) and record.get("structural_unavailable")
+            for record in current.values())
+
+    def natural_proof(current):
+        if natural_exit and proven_absent(current):
+            return {"process_group": pgid, "stopped": True,
+                    "method": "natural_exit_absence_proven",
+                    "kernel_enforcement": False}
+        if natural_exit and quiesced is not None and quiesced(pgid, current):
+            return {"process_group": pgid, "stopped": True,
+                    "method": "natural_exit_quiesced",
+                    "kernel_enforcement": False}
+        return None
+
+    proof = natural_proof(table)
+    if proof is None and natural_exit and not verify(pgid, table):
+        # A fast helper can exit between /proc reads: unrelated same-tick
+        # tasks visible in one snapshot may be gone in the next. Re-read
+        # inside the SAME teardown deadline and a fixed re-read cap, without
+        # any signal, until exact absence/quiescence is proved or the exact
+        # group is found live. Persistent ambiguity and a still-live group
+        # still fail closed.
+        resnapshots = 0
+        while (proof is None and resnapshots < NATURAL_EXIT_RESNAPSHOT_LIMIT
+               and now() < deadline and not verify(pgid, table)):
+            nap(min(0.1, max(0.0, deadline - now())))
+            table = take()
+            resnapshots += 1
+            proof = natural_proof(table)
+    if proof is not None:
+        return proof
     if not verify(pgid, table):
         raise TeardownError("natural_exit_unproven" if natural_exit
                             else "identity_lost_before_signal")
