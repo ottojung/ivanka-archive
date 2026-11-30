@@ -28,6 +28,16 @@ GENUINE_PLAN = Path(
     "/workspace/YCFluvWKhAem0xYTtXHk3v-r001-remap015ycf-attempt/plan.json")
 COORDINATOR_REGISTRY = Path(
     "/workspace/YCFluvWKhAem0xYTtXHk3v-r002-remap-registry-intent018-dc4d2507.json")
+YCFL_PUBLICATION_REGISTRY = Path(
+    "/workspace/YCFluvWKhAem0xYTtXHk3v-r001-publication-registry-20261130.json")
+YCFL_PUBLICATION_ROOT = Path(
+    "/workspace/YCFluvWKhAem0xYTtXHk3v-r001-publication-root-20261130")
+YCFL_GRANT_TEMPLATE = Path(
+    "/workspace/YCFluvWKhAem0xYTtXHk3v-r002-grant-template-20261129.json")
+YCFL_SCORING_PANEL = Path(
+    "/workspace/twfJQwQ-v9ro-coordinator-artifacts/posthoc-panel-018f6ab2.json")
+YCFL_SCHEDULING_PANEL = Path(
+    "/workspace/YCFluvWKhAem0xYTtXHk3v-r002-662-case-panel-20261129.json")
 ONE_CASE_MANIFEST = (
     "0458bf5e59daf575203594355fac7a5f81f27a07ef80c61e43121dd201074ca8")
 FROZEN_SCHEDULING_MANIFEST = (
@@ -273,6 +283,100 @@ class SyntheticStagedPublicationTests(unittest.TestCase):
             site=self.site, root=self.root, registry=self.registry)
         self.assertEqual(again["status"], "unchanged")
         self.assertEqual(again["cohorts"][0]["joined_samples"], 0)
+
+
+@unittest.skipUnless(
+    SITE.is_dir() and YCFL_PUBLICATION_REGISTRY.is_file()
+    and YCFL_PUBLICATION_ROOT.is_dir() and YCFL_GRANT_TEMPLATE.is_file()
+    and YCFL_SCORING_PANEL.is_file() and YCFL_SCHEDULING_PANEL.is_file(),
+    "coordinator-specific evidence not present")
+class CoordinatorConfigTests(unittest.TestCase):
+    """Exact coordinator artifacts: publication registry vs scheduling set."""
+
+    REGISTRY_SHA = (
+        "483d94db50588583bd206e16ba509e9ed80d8e2bf858cd0206f1f22a9ca353da")
+    GRANT_TEMPLATE_SHA = (
+        "d9c3b1c1368320d48eaf6a0b1c822e9f9bb6a725ddd2c36f695c8fb99ef6c95e")
+    SCHEDULING_PANEL_SHA = (
+        "d976ce0ab3603a0733a58e4a435f3beb8dade25f19e3ea640dfab5525ea8562e")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.stage = Path(self.tmp.name)
+        self.site = self.stage / "bench"
+        shutil.copytree(SITE, self.site)
+
+    def test_exact_coordinator_publication_registry_publishes(self):
+        self.assertEqual(
+            hashlib.sha256(YCFL_PUBLICATION_REGISTRY.read_bytes()).hexdigest(),
+            self.REGISTRY_SHA)
+        self.assertEqual(
+            hashlib.sha256(YCFL_SCORING_PANEL.read_bytes()).hexdigest(),
+            runner.PANEL_SHA256)
+        self.assertEqual(
+            hashlib.sha256(YCFL_GRANT_TEMPLATE.read_bytes()).hexdigest(),
+            self.GRANT_TEMPLATE_SHA)
+        self.assertEqual(
+            hashlib.sha256(YCFL_SCHEDULING_PANEL.read_bytes()).hexdigest(),
+            self.SCHEDULING_PANEL_SHA)
+        registry = json.loads(YCFL_PUBLICATION_REGISTRY.read_text())
+        self.assertEqual(registry["inputs"]["real"], ONE_CASE_MANIFEST)
+        self.assertIs(pub.verify_publication_registry(registry), registry)
+        deliveries, files = pub.load_deliveries(YCFL_PUBLICATION_ROOT)
+        self.assertEqual(set(deliveries), {"real"})
+        self.assertEqual(files["receipt_files"]["R001"],
+                         "5672e4984bca3a394be1baa2a130211a084905a86aa6a67f98e823dcf21185de")
+
+        proof = pub.publish_remap_receipts(
+            site=self.site, root=YCFL_PUBLICATION_ROOT,
+            registry=YCFL_PUBLICATION_REGISTRY)
+        self.assertEqual(proof["status"], "published")
+        self.assertEqual(proof["registry_file_sha256"], self.REGISTRY_SHA)
+        self.assertEqual(proof["case_count"], 1)
+        site_build.validate_public_site(self.site)
+        again = pub.publish_remap_receipts(
+            site=self.site, root=YCFL_PUBLICATION_ROOT,
+            registry=YCFL_PUBLICATION_REGISTRY)
+        self.assertEqual(again["status"], "unchanged")
+
+        # The scheduling registry is a different artifact with a different
+        # cohort manifest; it must never be used as a publication registry.
+        scheduling = json.loads(COORDINATOR_REGISTRY.read_text())
+        with self.assertRaisesRegex(ValueError, "different cohort manifest"):
+            pub.publish_remap_receipts(
+                site=self.site, root=YCFL_PUBLICATION_ROOT,
+                registry=scheduling)
+
+    def test_coordinator_grant_accepts_only_frozen_scoring_panel(self):
+        from assembler_bench import px_remap_dispatch as dispatch
+        grant = json.loads(YCFL_GRANT_TEMPLATE.read_text())
+        grant.update({
+            "panel_path": str(YCFL_SCORING_PANEL),
+            "panel_sha256": runner.PANEL_SHA256,
+            "expires_at_utc": 2000,
+            "aliases": ["R001"],
+            "cohorts": ["physical", "synthetic"],
+        })
+        config = dispatch.cli.ReadinessConfig(
+            storage_conf=self.stage / "storage.conf")
+        config.storage_conf.write_text(
+            "[storage]\ngraphroot = '/tmp/px-store'\n"
+            "runroot = '/tmp/px-run'\n")
+        path = self.stage / "remap-grant.json"
+        path.write_text(json.dumps(grant))
+        service = dispatch.RemapDispatch(
+            self.stage, grant_path=path, config=config, clock=lambda: 1000.0)
+        operator, panel, expires = service._grant("R001")
+        self.assertEqual(panel, YCFL_SCORING_PANEL)
+        self.assertEqual(expires, 2000)
+        self.assertEqual(operator, grant["operator"])
+
+        grant["panel_path"] = str(YCFL_SCHEDULING_PANEL)
+        grant["panel_sha256"] = self.SCHEDULING_PANEL_SHA
+        path.write_text(json.dumps(grant))
+        with self.assertRaisesRegex(ValueError, "frozen scoring panel"):
+            service._grant("R001")
 
 
 if __name__ == "__main__":

@@ -609,6 +609,12 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
         if other_run_same_cohort:
             # One cohort cannot advertise two different remap run identities.
             raise ValueError("remap diagnostic method already present for cohort")
+        index = {}
+        for sample in run.get("samples", []):
+            alias = sample.get("alias", "")
+            if run.get("cohort") == "combined" and alias[:2] in ("R-", "S-"):
+                alias = alias[2:]
+            index[alias] = sample
         if same_run:
             if any(m.get("cohort") != rows["cohort"] for m in same_run):
                 raise ValueError("remap run identity is bound to another cohort")
@@ -616,7 +622,21 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
                 # A status flip or any other content change under one run id
                 # would leave two contradictory states in the same run.
                 raise ValueError("conflicting remap rows reuse the same run identity")
-            # Exact re-delivery: there is nothing new to publish.
+            # Exact re-delivery changes no values, but case bindings are still
+            # re-verified against the supplied registry: a different panel or
+            # cohort manifest must fail closed, never be treated as a harmless
+            # no-op under the same run identity.
+            for case in applicable:
+                _assert_case_binding(case, rows, registry, attested)
+                sample = index.get(case["alias"])
+                if sample is None:
+                    continue
+                old_score = sample.get("score", {}).get(TOOL_ID)
+                old_seconds = sample.get("seconds", {}).get(TOOL_ID)
+                if (old_score is not None or old_seconds is not None) and (
+                        old_score != case.get("score")
+                        or old_seconds != case.get("seconds")):
+                    raise ValueError("duplicate remap case conflicts with published value")
             continue
         run.setdefault("tools", [])
         if TOOL_ID not in run["tools"]:
@@ -635,12 +655,6 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
                 "rows_digest": digest,
                 "reference_panel_sha256": registry["reference_panel_sha256"],
             })
-        index = {}
-        for sample in run.get("samples", []):
-            alias = sample.get("alias", "")
-            if run.get("cohort") == "combined" and alias[:2] in ("R-", "S-"):
-                alias = alias[2:]
-            index[alias] = sample
         for case in applicable:
             _assert_case_binding(case, rows, registry, attested)
             sample = index.get(case["alias"])

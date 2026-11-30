@@ -36,3 +36,40 @@ Hermetic validation:
 ```sh
 PYTHONPATH=.:benchmarks python3 -m pytest -q benchmarks/test_remap_cohort_publication.py
 ```
+
+## Canonical receipt publication (operator-gated)
+
+`assembler_bench.remap_cohort_publication` also provides a read-only receipt
+route used by the neutral publisher only after `current_publish`:
+
+```sh
+PYTHONPATH=.:benchmarks python3 -m assembler_bench.remap_cohort_publication \
+  --site <staged-site-copy> --root <read-only-px-root> \
+  --registry <coordinator-publication-registry>
+```
+
+It reads only `<root>/remap/receipts/<alias>.json` and the matching
+`<root>/remap/attempts/*/plan.json`, groups them by run identity and cohort,
+requires the registry to bind the exact frozen upstream base and scoring panel
+with no Intent 018 space gate, folds them through `build_cohort_publication`,
+enforces `current_publish.monotone`, validates a staged site with
+`site_build.validate_public_site`, and writes `runs.json` through a `.pending`
+atomic replace. Canonical receipts are never rewritten. The service invokes it
+only when the coordinator supplies `REMAP_PUBLICATION_REGISTRY`; it never
+installs a registry itself.
+
+### Two different registries must not be confused
+
+- The **scheduling registry** (`inputs.real=4478ed22…`, `cf0c5744…`) describes
+  the 662-arm private scheduling manifest. It is not a publication registry:
+  its cohort manifest does not match a genuine one-case receipt, so the
+  publication route refuses it with `different cohort manifest`.
+- The **publication registry** binds the exact one-case manifest of the
+  receipt being published (`inputs.real=0458bf5e…` for R001), the frozen base
+  image `e48989b9…`/`d161883f…`, panel `018f6ab2…`, `acceptance_effect: none`
+  and no space gate.
+
+Likewise, the 662-arm `d976ce0a…` file is a **scheduling manifest**, not the
+frozen physical scoring panel. A coordinator grant must name the real scoring
+panel file (`panel_sha256=018f6ab2…`); `RemapDispatch._grant` rejects any other
+pin before reading the panel or spawning anything.

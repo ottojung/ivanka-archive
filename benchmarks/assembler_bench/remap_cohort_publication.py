@@ -282,6 +282,8 @@ def publish_remap_receipts(*, site, root, registry, validate=True):
         "report_sha256": hashlib.sha256(report_path.read_bytes()).hexdigest(),
         "registry_sha256": _digest(record),
     })
+    if not isinstance(registry, dict):
+        proof["registry_file_sha256"] = _file_digest(registry)
     return proof
 
 
