@@ -223,6 +223,29 @@ class WatchdogTests(unittest.TestCase):
             next(snapshots)  # the full second sample was actually consumed
         self.assertEqual(self.stopped, [])
 
+    def test_pilot_bound_partial_identity_resampled_not_reused(self):
+        self.issue()
+        self.beat()
+        partial = self.table()
+        partial[100].update(starttime=None, pid_ns=None, rss=None)
+        bound = watchdog.bound_from_lease(self.root, WORKER, self.env)
+        beat = watchdog.read_heartbeat(heartbeat.path(self.root, WORKER),
+                                       monotonic=self.clock, worker=WORKER)
+        opts = dict(first_pid=100, heartbeat_record=beat, controller_live=True,
+                    rss_resnapshot=3,
+                    controller_check=lambda t: watchdog.controller_present(beat, t))
+        good = watchdog.verify_bound(bound, self.env, partial,
+                                     resnapshot=self.table, **opts)
+        self.assertEqual(good["rss"], 2500)
+        self.assertTrue(good["observer_rss_resnapshot"])
+        for sample, reason in ((partial, "measurement_unavailable"),
+                               (self.table(bound_start=999), "identity_lost")):
+            with self.subTest(reason=reason):
+                with self.assertRaises(GuardExceeded) as caught:
+                    watchdog.verify_bound(bound, self.env, partial,
+                                          resnapshot=lambda: sample, **opts)
+                self.assertEqual(caught.exception.reason, reason)
+
     def test_pilot_resample_rejects_identity_drift_or_dead_controller(self):
         self.issue()
         self.beat()

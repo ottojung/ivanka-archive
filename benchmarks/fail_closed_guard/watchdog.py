@@ -736,32 +736,32 @@ def verify_bound(bound, env, table, *, heartbeat_record=None, wall=None,
                 observed["sample_diagnostic"] = diagnosis
             return observed
         fail("binding_unavailable")
-    if bound.get("stable"):
-        anchor = {"pid": pid, "fingerprint": list(finger),
-                  "starttime": finger[0], "pid_ns": finger[1],
-                  "cmdline_sha": bound.get("cmdline_sha"), "stable": True}
-        observation = startup.observation(anchor, table)
-        try:
-            found = startup.locate(anchor, table, bound_pid=pid)
-        except GuardExceeded as exc:
-            exc.identity_observation = observation
-            if diagnosis is not None:
-                exc.sample_diagnostic = diagnosis
-            raise
-    else:
-        try:
-            found = identity.locate(tuple(finger), table, bound_pid=pid)
-        except GuardExceeded as exc:
-            if diagnosis is not None:
-                exc.sample_diagnostic = diagnosis
-            raise
-        observation = None
     try:
+        if bound.get("stable"):
+            anchor = {"pid": pid, "fingerprint": list(finger),
+                      "starttime": finger[0], "pid_ns": finger[1],
+                      "cmdline_sha": bound.get("cmdline_sha"), "stable": True}
+            observation = startup.observation(anchor, table)
+            try:
+                found = startup.locate(anchor, table, bound_pid=pid)
+            except GuardExceeded as exc:
+                exc.identity_observation = observation
+                if diagnosis is not None:
+                    exc.sample_diagnostic = diagnosis
+                raise
+        else:
+            try:
+                found = identity.locate(tuple(finger), table, bound_pid=pid)
+            except GuardExceeded as exc:
+                if diagnosis is not None:
+                    exc.sample_diagnostic = diagnosis
+                raise
+            observation = None
         group = tree.members(table, found, tuple(finger))
         used = tree.rss_bytes(table, group)
     except GuardExceeded as exc:
-        # A short-lived child can exit between stat/status reads. Never use
-        # an incomplete sample, but permit bounded complete re-observation
+        # A partial /proc read may affect the bound init or a short-lived
+        # child. Never use an incomplete sample; require re-observation
         # of the SAME CID and controller within the original arm deadline.
         if (exc.reason != "measurement_unavailable" or not controller_live
                 or heartbeat_record is None or heartbeat_record.get("cid") != cid
