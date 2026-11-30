@@ -336,16 +336,22 @@ def group_absent(bound, table):
 
 
 def _quiesced_member(record):
-    """True only for a stat-proven zombie with valid structural facts.
+    """True only for a kernel-proven exited member with valid structural facts.
 
-    A quiescent zombie is no longer runnable. Positive RSS, an unreadable or
-    unknown state, or missing structural identity make the member ambiguous and
-    must fail closed.
+    A fast COPY helper can be sampled in the transient ``X``/``x`` dead state
+    rather than as a ``Z`` zombie. Both are no longer runnable and carry a
+    null VmRSS, but a dead state is accepted only with ``exit_proven``: proc
+    sets that flag after two ``stat`` reads confirm the identical kernel
+    starttime, so a reused PID can never be mistaken for this task. Positive
+    RSS, an unreadable or unknown state, or missing structural identity stay
+    ambiguous and fail closed.
     """
     if record.get("structural_unavailable"):
         return False
     state = record.get("state")
-    if state != "Z":
+    if state not in proc.EXIT_STATES:
+        return False
+    if state != "Z" and record.get("exit_proven") is not True:
         return False
     if any(record.get(key) is None for key in ("starttime", "pid_ns", "pgid")):
         return False
