@@ -2,6 +2,7 @@
 //! emitted again by the assembler. No external references are consulted.
 use super::{canonical_kmer, fasta_seeds, rc};
 use std::collections::{HashMap, HashSet};
+mod peer_shadows;
 mod shadow;
 mod shadow_counts;
 #[cfg(test)]
@@ -28,12 +29,12 @@ pub(super) fn keep_indices(
         .iter()
         .map(|seq| canonical(seq))
         .collect::<HashSet<_>>();
+    let shadowed = peer_shadows::flags(contigs, &seeds, counts);
     let kept = contigs
         .iter()
         .enumerate()
         .filter_map(|(index, seq)| {
-            (!supplied.contains(&canonical(seq)) && !shadow::low_abundance(seq, &seeds, counts))
-                .then_some(index)
+            (!supplied.contains(&canonical(seq)) && !shadowed[index]).then_some(index)
         })
         .collect::<Vec<_>>();
     eprintln!(
