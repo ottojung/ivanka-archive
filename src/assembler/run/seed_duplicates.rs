@@ -2,6 +2,7 @@
 //! emitted again by the assembler. No external references are consulted.
 use super::{canonical_kmer, fasta_seeds, rc};
 use std::collections::{HashMap, HashSet};
+mod native_shadow;
 mod shadow;
 mod shadow_counts;
 #[cfg(test)]
@@ -28,7 +29,7 @@ pub(super) fn keep_indices(
         .iter()
         .map(|seq| canonical(seq))
         .collect::<HashSet<_>>();
-    let kept = contigs
+    let mut kept = contigs
         .iter()
         .enumerate()
         .filter_map(|(index, seq)| {
@@ -36,6 +37,7 @@ pub(super) fn keep_indices(
                 .then_some(index)
         })
         .collect::<Vec<_>>();
+    native_shadow::retain(contigs, &mut kept, counts);
     eprintln!(
         "IVANKA_NATIVE_SUPPLIED_SEED_DUPLICATES removed={} remaining={}",
         contigs.len() - kept.len(),
