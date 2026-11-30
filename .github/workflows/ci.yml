@@ -5,9 +5,13 @@ on:
     branches: [main]
     paths-ignore:
       # Data-only publisher commits only update these generated files.
-      # Pages validates and deploys generated data independently.
+      # Pages validates and deploys generated data independently via
+      # site_build/public_validation on every push.
       - "site/bench/data/runs.json"
       - "site/bench/data/assembler-evidence.json"
+      - "site/bench/data/mapping-diagnostics.json"
+      - "site/bench/data/live-fork-attestation.json"
+      - "site/bench/data/container-image-ids.json"
   pull_request:
   workflow_dispatch:
 

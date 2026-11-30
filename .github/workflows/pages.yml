@@ -33,13 +33,64 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      - name: Detect data-only publisher push
+        id: data_only
+        shell: bash
+        run: |
+          set -euo pipefail
+          # PR/manual/code changes keep full fixture regressions. Only a main
+          # push whose exact diff is limited to generated /bench data files that
+          # site_build validates may skip the heavy fixture suite.
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "value=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          before='${{ github.event.before }}'
+          after='${{ github.sha }}'
+          if ! printf '%s' "$before" | grep -Eq '^[0-9a-f]{40}$' || \
+             printf '%s' "$before" | grep -Eq '^0{40}$'; then
+            echo "value=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+            echo "value=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          diff_file=$(mktemp)
+          trap 'rm -f "$diff_file"' EXIT
+          if ! git diff --name-only -z "$before" "$after" > "$diff_file"; then
+            echo "value=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=()
+          while IFS= read -r -d '' path; do
+            changed+=("$path")
+          done < "$diff_file"
+          if [ "${#changed[@]}" -eq 0 ]; then
+            echo "value=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          allowed_re='^site/bench/data/(runs\.json|assembler-evidence\.json|mapping-diagnostics\.json|live-fork-attestation\.json|container-image-ids\.json)$'
+          for path in "${changed[@]}"; do
+            if ! printf '%s' "$path" | grep -Eq "$allowed_re"; then
+              echo "value=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "value=true" >> "$GITHUB_OUTPUT"
       - name: Verify public reporting schema and privacy invariants
+        if: steps.data_only.outputs.value != 'true'
         env:
           PYTHONPATH: benchmarks
         run: python -m unittest -v benchmarks.test_assembler_bench_publication
+      - name: Record data-only fast path
+        if: steps.data_only.outputs.value == 'true'
+        run: echo "PAGES_DATA_ONLY_FAST_PATH=1 actual validation runs in site_build step"
       - name: Build reproducible project-path static site
         run: python -m benchmarks.assembler_bench.site_build --output _site
       - name: Confirm expected project subpath and no Jekyll rewriting
