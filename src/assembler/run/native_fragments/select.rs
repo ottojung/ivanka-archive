@@ -1,10 +1,11 @@
-use super::{additive, represent, support, Reads};
+use super::{additive, extension, represent, support, Reads};
 use std::collections::HashSet;
 use std::io;
 
 /// Fill unused native contig slots with intact read-derived fragments.
 /// The baseline allocation is unchanged; a later additive pass may use only
-/// slots it leaves free, never replacing or reordering an existing contig.
+/// slots it leaves free. Newly retained fragments can then be extended
+/// by an intact observation containing their entire previous sequence.
 pub(crate) fn retain(
     contigs: &mut Vec<Vec<u8>>,
     reads: &Reads,
@@ -16,6 +17,7 @@ pub(crate) fn retain(
     }
     let mut represented = HashSet::new();
     represent::covered(&mut represented, contigs, supplied)?;
+    let first = contigs.len();
     let mut added = 0;
     let candidates = support::ranked(reads);
     for (seq, observed_pairs) in &candidates {
@@ -34,6 +36,7 @@ pub(crate) fn retain(
         added += 1;
     }
     added += additive::fill(contigs, &mut represented, &candidates, limit);
+    extension::extend(&mut contigs[first..], &mut represented, &candidates);
     eprintln!(
         "IVANKA_NATIVE_FRAGMENT_TOTAL added={} limit={}",
         added, limit
