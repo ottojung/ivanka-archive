@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use std::io;
 
 /// Fill unused native contig slots with intact read-derived fragments.
-/// The baseline allocation is unchanged; a later additive pass may use only
-/// slots it leaves free, never replacing or reordering an existing contig.
+/// Prioritize the most distinct 31-mer evidence among wholly disjoint
+/// candidates. A later additive pass fills free slots without replacing
+/// or reordering existing contigs.
 pub(crate) fn retain(
     contigs: &mut Vec<Vec<u8>>,
     reads: &Reads,
@@ -18,7 +19,14 @@ pub(crate) fn retain(
     represent::covered(&mut represented, contigs, supplied)?;
     let mut added = 0;
     let candidates = support::ranked(reads);
-    for (seq, observed_pairs) in &candidates {
+    let mut disjoint = candidates.iter().collect::<Vec<_>>();
+    disjoint.sort_by_cached_key(|(seq, support)| {
+        (
+            std::cmp::Reverse(represent::novel_count(&represented, seq)),
+            std::cmp::Reverse(*support),
+        )
+    });
+    for (seq, observed_pairs) in disjoint {
         if contigs.len() >= limit {
             break;
         }
