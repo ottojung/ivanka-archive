@@ -7,3 +7,4 @@ mod identity;
 mod merged;
 mod merged_more;
 mod more;
+mod witness;
