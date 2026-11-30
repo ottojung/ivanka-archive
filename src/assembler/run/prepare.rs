@@ -1,5 +1,8 @@
-use super::{assemble_candidates, balanced_seed_candidates, rescue_short, seeds, Config, Reads};
+use super::{
+    assemble_candidates, balanced_seed_candidates, phase_veto, rescue_short, seeds, Config, Reads,
+};
 use std::error::Error;
+mod phase;
 
 /// The selected candidates still carry their original per-read extension
 /// support; the protected prefix is kept separate from discovered contigs.
@@ -40,11 +43,11 @@ pub(super) fn assemble(config: &Config) -> Result<Prepared, Box<dyn Error>> {
         contigs.len(),
         protected_seed_count,
     );
-    Ok(Prepared {
+    Ok(phase::vet(Prepared {
         reads,
         contigs,
         support: supporting_counts,
         protected: protected_seed_count,
         rescue,
-    })
+    }))
 }
