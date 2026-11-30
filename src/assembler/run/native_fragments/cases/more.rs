@@ -1,7 +1,7 @@
 use super::{reads, repeated_fragment, sequence};
 
 fn retained(contigs: &mut Vec<Vec<u8>>, data: &super::super::Reads, limit: usize) -> usize {
-    super::super::retain(contigs, data, limit, None).unwrap()
+    super::super::retain(contigs, data, limit, None, 0).unwrap()
 }
 
 #[test]

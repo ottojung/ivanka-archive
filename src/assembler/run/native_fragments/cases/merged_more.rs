@@ -28,7 +28,7 @@ fn retain_uses_the_reconstructed_fragment() {
     let data = paired_library(&fragment, 20);
     let mut contigs = Vec::new();
     assert_eq!(
-        super::super::retain(&mut contigs, &data, 16, None).unwrap(),
+        super::super::retain(&mut contigs, &data, 16, None, 1).unwrap(),
         1
     );
     assert_eq!(contigs, vec![fragment]);

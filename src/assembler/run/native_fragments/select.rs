@@ -1,4 +1,4 @@
-use super::{additive, represent, support, Reads};
+use super::{additive, consolidate, represent, support, Reads};
 use std::collections::HashSet;
 use std::io;
 
@@ -10,6 +10,7 @@ pub(crate) fn retain(
     reads: &Reads,
     limit: usize,
     supplied: Option<&str>,
+    protected: usize,
 ) -> io::Result<usize> {
     if contigs.len() >= limit {
         return Ok(0);
@@ -34,6 +35,7 @@ pub(crate) fn retain(
         added += 1;
     }
     added += additive::fill(contigs, &mut represented, &candidates, limit);
+    consolidate::apply(contigs, &mut represented, &candidates, protected);
     eprintln!(
         "IVANKA_NATIVE_FRAGMENT_TOTAL added={} limit={}",
         added, limit
