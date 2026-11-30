@@ -430,6 +430,9 @@ class BackgroundSupervisor:
                     global_stop_path=str(self.root / STOP_FILE))
                 if (not isinstance(report, dict)
                         or report.get("outcome") not in ("success", "failure")):
+                    logging.warning("PX remap %s deferred: %s", arm["alias"],
+                                    report.get("blockers", []) if isinstance(report, dict)
+                                    else "invalid runner report")
                     return "deferred"
                 completed.append(sched.receipt_id(arm))
                 sched.write_checkpoint(self.root, plan, completed)

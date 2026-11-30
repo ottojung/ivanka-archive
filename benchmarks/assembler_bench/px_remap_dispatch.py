@@ -45,6 +45,14 @@ def _atomic_json(path, payload):
     return hashlib.sha256(blob).hexdigest()
 
 
+def _run_identity(alias, now):
+    """Use the canonical lowercase identity while preserving the case alias."""
+    stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    token = f"pxremap-{alias.lower()}-{uuid.uuid4().hex[:8]}"
+    cohort = "real" if alias.startswith("R") else "synthetic"
+    return stamp, token, f"remap-{cohort}-{stamp.lower()}-{token}"
+
+
 class RemapDispatch:
     """Default ``remap_runner`` adapter for ``BackgroundSupervisor``."""
 
@@ -260,12 +268,7 @@ class RemapDispatch:
                         "blockers": ["per_case_truth_digest_drift"]}
             truth = (Path(truth_manifest), Path(truth_fasta), truth_sha)
         now = self.clock()
-        stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        token = f"pxremap-{alias}-{uuid.uuid4().hex[:8]}"
-        # runner.plan_case derives remap-real for R### and remap-synthetic for
-        # H###; the authorization must bind that EXACT run_id.
-        cohort_token = ("real" if alias.startswith("R") else "synthetic")
-        run_id = f"remap-{cohort_token}-{stamp.lower()}-{token}"
+        stamp, token, run_id = _run_identity(alias, now)
         try:
             attempt_dir, auth_path, checker_path = self._gate_files(
                 operator=operator, alias=alias, run_id=run_id, token=token,
