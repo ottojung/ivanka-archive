@@ -78,7 +78,7 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
                 interval=0.5, rss_fn=None, attestation=None, start=None,
                 heartbeat=None, disk_path=None, disk_reserve_bytes=None,
                 disk_usage=None, strict_proof=False, deadline_utc=None,
-                attest_exit=None, rss_retry=0):
+                attest_exit=None, rss_retry=0, pilot_inspect=None):
     """Sample a bound container tree; fail closed on any unknown state.
 
     `stop(cid)` must be CID-only with teardown proof. The watcher never
@@ -105,6 +105,9 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     sampler reports measurement_unavailable. It never extends the wall budget,
     never skips a live or unreadable member, and never accepts an identity
     change. A retry that still cannot prove a full sample re-raises fail-closed.
+
+    For a stable pilot, pilot_inspect brackets a bounded fresh whole-tree
+    sample with exact-CID inspection. A known changed identity never retries.
     """
     del disk_path, disk_reserve_bytes, disk_usage
     if limit <= 0 or wall_seconds <= 0 or interval <= 0:
@@ -136,6 +139,56 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
             raise GuardExceeded("wall_limit")
         return evidence
 
+    def sample_pilot(table):
+        pid = startup.locate(binding, table, bound_pid=binding.get("pid"))
+        group = tree.members(table, pid, binding["fingerprint"])
+        return group, tree.rss_bytes(table, group)
+
+    def retry_pilot_sample(initial, table):
+        """Only complete fresh samples of the exact same live CID can recover."""
+        nonlocal rss_retries_used, last_identity
+        pid = binding.get("pid")
+        record = table.get(pid)
+        # A present, complete but changed identity is a real breach.
+        if initial.reason == "identity_lost" and record is not None:
+            raise initial
+        last = initial
+        for _ in range(3):
+            if deadline_expired():
+                raise GuardExceeded("wall_limit")
+            live = pilot_inspect()
+            if live is None:
+                return None  # the caller must prove natural completion
+            if live != pid:
+                raise GuardExceeded("identity_lost")
+            if deadline_expired():
+                raise GuardExceeded("wall_limit")
+            try:
+                fresh = snapshot()
+            except (OSError, StopIteration):
+                raise last
+            rss_retries_used += 1
+            try:
+                group, used = sample_pilot(fresh)
+            except GuardExceeded as exc:
+                if exc.reason == "identity_lost" and fresh.get(pid) is not None:
+                    raise
+                if exc.reason not in ("identity_lost", "measurement_unavailable"):
+                    raise
+                last = exc
+                continue
+            # A second authoritative inspection brackets the complete sample.
+            live = pilot_inspect()
+            if deadline_expired():
+                raise GuardExceeded("wall_limit")
+            if live is None:
+                return None
+            if live != pid:
+                raise GuardExceeded("identity_lost")
+            last_identity = startup.observation(binding, fresh)
+            return group, used
+        raise last
+
     def collect(exc):
         """Attach evidence to a fail-closed exception before it escapes."""
         exc.peak_rss = peak
@@ -148,6 +201,8 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
             exc.teardown = teardown
         if rss_retries_used:
             exc.guard_result["rss_resnapshot_retries"] = rss_retries_used
+        if exc.measurement_detail is not None:
+            exc.guard_result["measurement_detail"] = exc.measurement_detail
         return exc
 
     def stop_once():
@@ -207,7 +262,15 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
                     group = []
                     used = rss_fn(table, binding)
             except GuardExceeded as exc:
-                if (exc.reason == "measurement_unavailable"
+                if (pilot_inspect is not None and binding.get("stable")
+                        and rss_fn is None and attest_exit is not None
+                        and exc.reason in ("measurement_unavailable", "identity_lost")):
+                    sampled = retry_pilot_sample(exc, table)
+                    if sampled is None:
+                        natural_exit = attest_before_success()
+                        break
+                    group, used = sampled
+                elif (exc.reason == "measurement_unavailable"
                         and rss_retry > 0 and rss_fn is not None
                         and running() and not deadline_expired()):
                     detail = exc.measurement_detail or {}

@@ -277,7 +277,7 @@ REVIEWED_GUARD_DIGESTS = {
     # (no guard decision is relaxed). Original reviewed PR536 watch.py bytes
     # were 9b9c837c508bc2f71416455419af00f7ca542e65f08f364483ba9b55f3a7585e.
     "watch": ("fail_closed_guard/watch.py",
-              "f6741bdae799c9b0db337766a87e0fbe9acfecaab1c16e77623227942fd93b1a"),
+              "53c5b9ab28429076a1a71f69840cb7aa3121633e11294a6ecc4ab8173aab9ed0"),
     # 0b2d5aa9 wires the bounded build RSS retry into watch_build with
     # rss_retry=3; original reviewed PR536 monitor.py bytes were
     # 482310b98aaeace5d7cdc60b4be51cbf8ca6365787fb55ac2196af375bbd8734.
@@ -286,7 +286,7 @@ REVIEWED_GUARD_DIGESTS = {
     "p1_helper": ("fail_closed_guard/p1_helper.py",
                   "6b50c7f226aa55389efa91104f18b38b23d0bd0d2d0bbf6b4f4e3545c4ffbf3a"),
     "p1_harness": ("fail_closed_guard/p1_harness.py",
-                   "5fbedb7c98ff6915575f706ecbb5074521ce14611b17885797f3cfb9f8994a0e"),
+                   "f61e718b3420c7e90a0675d25faed560232cf6f84001b6de75552871cc683b2f"),
 }
 
 

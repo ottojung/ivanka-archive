@@ -630,6 +630,7 @@ def run_prospective(*, owner, lease_root, stop_path, disk_path, spawn,
         if launcher is not None:
             if not callable(poll):
                 raise GuardExceeded("natural_exit_unverified")
+            kwargs["pilot_inspect"] = lambda: binding.inspect_pid_if_live(cid, env)
             kwargs["attest_exit"] = (
                 lambda: natural_exit.wait_and_attest(
                     cid, env, poll, start=start, wall_seconds=wall_seconds,

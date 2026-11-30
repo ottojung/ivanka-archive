@@ -58,6 +58,66 @@ def ticks(values):
     return running
 
 
+class PilotSamplingTests(unittest.TestCase):
+    """The controller must recover only complete, same-CID live samples."""
+
+    def run_sample(self, initial, fresh, inspections, limit=4000):
+        from fail_closed_guard import watch
+        table = iter([initial, *fresh])
+        bound = startup.bind(CID, 9, record(9))
+        poll = ticks([True, False])
+        stopped = []
+        self.stopped = stopped
+        self.inspections = iter(inspections)
+        return watch.watch_bound(
+            bound, limit=limit, wall_seconds=100, running=poll,
+            snapshot=lambda: next(table), measure=lambda: True,
+            stop=lambda cid: (stopped.append(cid), proof(cid))[1],
+            clock=lambda: 0.0, sleep=lambda _: None, strict_proof=True,
+            pilot_inspect=lambda: next(self.inspections),
+            attest_exit=lambda: {"returncode": 0, "cid": CID})
+
+    def test_missing_rss_resample_complete_same_identity(self):
+        child = dict(record(10, None), ppid=9)
+        good = {9: record(9), 10: dict(record(10, 700), ppid=9)}
+        result = self.run_sample({9: record(9), 10: child}, [good], [9, 9])
+        self.assertEqual(result["peak_rss"], 1700)
+        self.assertEqual(result["rss_resnapshot_retries"], 1)
+        self.assertEqual(self.stopped, [CID])
+
+    def test_missing_bound_init_resample_complete_same_identity(self):
+        result = self.run_sample({}, [{9: record(9)}], [9, 9])
+        self.assertEqual(result["peak_rss"], 1000)
+        self.assertEqual(result["rss_resnapshot_retries"], 1)
+
+    def test_actual_identity_drift_never_retried(self):
+        changed = {9: dict(record(9), starttime=101)}
+        with self.assertRaises(GuardExceeded) as ctx:
+            self.run_sample(changed, [{9: record(9)}], [])
+        self.assertEqual(ctx.exception.reason, "identity_lost")
+        self.assertEqual(self.stopped, [CID])
+
+    def test_inspect_changed_pid_rejected(self):
+        with self.assertRaises(GuardExceeded) as ctx:
+            self.run_sample({}, [{9: record(9)}], [10])
+        self.assertEqual(ctx.exception.reason, "identity_lost")
+        self.assertEqual(self.stopped, [CID])
+
+    def test_unreadable_member_never_counted_as_zero(self):
+        bad = {9: record(9), 10: dict(record(10, None), ppid=9)}
+        with self.assertRaises(GuardExceeded) as ctx:
+            self.run_sample(bad, [bad, bad, bad], [9, 9, 9])
+        self.assertEqual(ctx.exception.reason, "measurement_unavailable")
+        self.assertEqual(ctx.exception.guard_result["rss_resnapshot_retries"], 3)
+        self.assertEqual(self.stopped, [CID])
+
+    def test_resampled_rss_limit_still_enforced(self):
+        with self.assertRaises(GuardExceeded) as ctx:
+            self.run_sample({}, [{9: record(9, 5000)}], [9, 9])
+        self.assertEqual(ctx.exception.reason, "observed_rss_limit")
+        self.assertEqual(self.stopped, [CID])
+
+
 class HelperAttestationTests(unittest.TestCase):
     """p1_helper.watch_p1 with an explicit launcher handle."""
 
