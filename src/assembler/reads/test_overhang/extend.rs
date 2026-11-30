@@ -11,7 +11,7 @@ fn internal_seed_overhang_can_extend() {
     let max_read_len = read.len();
     let reads = Reads {
         seqs: vec![read],
-        index,
+        index: super::super::index::HitIndex::from_entries(index),
         seed_counts: HashMap::new(),
         max_read_len,
         overhang_cache: Default::default(),

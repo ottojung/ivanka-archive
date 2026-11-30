@@ -1,5 +1,7 @@
 mod generator;
-use super::{build_index, encode, HashMap, INDEX_STEP, K};
+mod ordering;
+use super::{build_index, encode, INDEX_STEP, K};
+use std::collections::HashMap;
 
 #[test]
 fn rolling_index_matches_full_windows() {
@@ -21,15 +23,18 @@ fn rolling_index_matches_full_windows() {
                 }
             }
         }
-        let actual = build_index(&[seq])
-            .into_iter()
-            .map(|(k, v)| {
-                (
-                    k,
-                    v.into_iter()
-                        .map(|hit| (hit.read, hit.pos))
-                        .collect::<Vec<_>>(),
-                )
+        let index = build_index(&[seq]);
+        assert_eq!(index.len(), expected.len());
+        let actual = expected
+            .keys()
+            .map(|key| {
+                let hits = index
+                    .get(key)
+                    .unwrap()
+                    .iter()
+                    .map(|hit| (hit.read, hit.pos))
+                    .collect::<Vec<_>>();
+                (*key, hits)
             })
             .collect::<HashMap<_, _>>();
         assert_eq!(actual, expected, "length={length}");

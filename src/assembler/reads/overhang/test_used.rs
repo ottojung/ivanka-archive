@@ -16,7 +16,7 @@ fn bitset_deduplicates_orientations_and_handles_odd_read_count() {
     );
     let reads = Reads {
         seqs: vec![read.clone(), read.clone(), read],
-        index,
+        index: super::super::index::HitIndex::from_entries(index),
         max_read_len: 41,
         seed_counts: Default::default(),
         overhang_cache: Default::default(),
@@ -36,7 +36,7 @@ fn terminal_index_dedup_preserves_repetitive_high_depth_overhangs() {
     }
     let index = super::build_index(&seqs);
     let anchor = encode(&[b'A'; K]).unwrap();
-    assert_eq!(index[&anchor].len(), 40_000);
+    assert_eq!(index.get(&anchor).unwrap().len(), 40_000);
     let reads = Reads {
         seqs,
         index,
