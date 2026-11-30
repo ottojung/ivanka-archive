@@ -2,12 +2,16 @@
 //! subsequence of an existing entry; no base is invented or re-scored.
 use super::overlap::{detect, windows};
 use super::Reads;
-pub(crate) const MAX_WINDOWS: usize = 8;
+// One overlapping pair limits redundant presentations to MiCall.
+pub(crate) const MAX_WINDOWS: usize = 2;
 
 pub(crate) fn emit(selected: &mut Vec<(String, Vec<u8>)>, reads: &Reads) {
     let mut total = 0;
     let snapshot = selected.clone();
     for (group, (_, seq)) in snapshot.iter().enumerate() {
+        if total >= MAX_WINDOWS {
+            break;
+        }
         if let Some((period, support)) = detect(seq, reads) {
             for (index, (start, end)) in windows(seq.len(), period).into_iter().enumerate() {
                 if total >= MAX_WINDOWS || start >= end || end > seq.len() {

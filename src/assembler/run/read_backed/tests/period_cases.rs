@@ -33,11 +33,19 @@ fn composite_path_detects_period_and_windows_preserve_kmers() {
 }
 
 #[test]
-fn windows_are_subsequences_only() {
-    let seq = composite(31);
-    let found = detect(&seq, &reads_with(std::slice::from_ref(&seq))).unwrap();
-    for (start, end) in windows(seq.len(), found.0) {
-        assert!(seq.get(start..end).is_some());
-        assert_eq!(&seq[start..end], &seq[start..end]);
-    }
+fn one_period_pair_preserves_original_entries() {
+    let a = composite(37);
+    let b = composite(41);
+    let reads = reads_with(&[a.clone(), b.clone()]);
+    let mut selected = vec![("a".into(), a), ("b".into(), b)];
+    let original = selected.clone();
+    period::emit(&mut selected, &reads);
+    assert_eq!(&selected[..2], &original);
+    assert_eq!(selected.len(), original.len() + 2);
+    assert!(selected[2..]
+        .iter()
+        .all(|(_, seq)| original[0].1.windows(seq.len()).any(|w| w == seq)));
+    assert!(selected[2..]
+        .iter()
+        .all(|(header, _)| header.starts_with(">ivanka_period_1_")));
 }
