@@ -10,7 +10,7 @@ mod tests;
 mod tiling;
 mod trimming;
 
-use super::{encode, Reads, K};
+use super::{encode, rolling_canonical_kmers, Reads, K};
 use std::io;
 
 type Entry = (String, Vec<u8>);
@@ -32,6 +32,7 @@ pub(super) fn write(path: &str, contigs: &[Vec<u8>], reads: &Reads) -> io::Resul
         selection(contigs.len(), candidate, &statistics);
         selected.extend(output::component(contigs, reads, &statistics, candidate));
     }
+    circle::period::emit(&mut selected, reads);
     output::write(path, &selected)?;
     Ok(selected.len())
 }
