@@ -2,7 +2,7 @@ mod choose;
 use super::{rc, represent, rolling_canonical_kmers};
 use std::collections::HashSet;
 
-/// Only replace newly allocated fragments, never protected base contigs.
+/// Caller excludes protected seeds; every replaced sequence stays intact.
 /// Every accepted extension strictly enlarges the represented key set.
 pub(super) fn extend(
     contigs: &mut [Vec<u8>],

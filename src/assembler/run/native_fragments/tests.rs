@@ -39,6 +39,6 @@ fn retains_distinct_read_supported_region() {
     let mut contigs = vec![sequence(240, 1)];
     let mut data = reads();
     data.seqs = repeated_fragment(&fragment, 20);
-    assert_eq!(super::retain(&mut contigs, &data, 16, None).unwrap(), 1);
+    assert_eq!(super::retain(&mut contigs, &data, 16, None, 1).unwrap(), 1);
     assert_eq!(contigs[1], fragment, "retained contig is one observed read");
 }

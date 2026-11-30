@@ -3,6 +3,7 @@ use super::{
     select_supported_contigs_with_kmers, write_snv_audit,
 };
 use std::error::Error;
+mod audit;
 
 // Selection uses only read-supported contigs. The ordinary FASTA is
 // independent of the optional evidence-only SNV audit, which cannot infer
@@ -42,16 +43,14 @@ pub(super) fn write(
         // otherwise withhold the rescue to avoid losing distinct evidence.
         append_preserving_diversity(&mut contigs, rescue, max, protected_seed_count);
     }
-    if skip_matching_seeds.is_some() {
-        super::native_fragments::retain(&mut contigs, &reads, max, skip_matching_seeds)?;
-    }
+    super::native_fragments::retain_seeded(
+        &mut contigs,
+        &reads,
+        max,
+        skip_matching_seeds,
+        protected_seed_count,
+    )?;
     let count = super::write_results::write(out, &contigs, &reads, standard, skip_matching_seeds)?;
-    if let Some(path) = audit_path {
-        let count = write_snv_audit(&path, &audit, &contigs, &reads.seed_counts, canonical_kmer)?;
-        eprintln!(
-            "Ivanka separately observed {} unphased SNV alternatives",
-            count
-        );
-    }
+    audit::write(audit_path, &audit, &contigs, &reads.seed_counts)?;
     Ok(count)
 }
