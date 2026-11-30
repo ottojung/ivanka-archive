@@ -11,15 +11,57 @@ docs/bench/watchdog-p1-natural-exit-integration-20261126.md.
 """
 import json
 import math
+import re
 import time
 from pathlib import Path
 
 from . import binding, heartbeat, lease, watchdog
 from .errors import GuardExceeded
 
-# COPY-only overlay builds are supervised by the same watchdog through their
-# exact session-leader process group; arbitrary "build" mode stays refused.
-SUPPORTED_MODES = ("pilot", "copy_overlay")
+# Pilot arms bind an exact CID. COPY-only and generic builds bind the exact
+# session-leader process group before spawn and are supervised by the same
+# watchdog; arbitrary/unbound modes stay refused.
+SUPPORTED_MODES = ("pilot", "copy_overlay", "build")
+SHA64 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def require_supported_event(event):
+    """Validate an active lease before armed admission.
+
+    A generic build is supervised only when it carries the durable exact-group
+    binding: leader PID == PGID, a full three-part kernel fingerprint, the
+    pinned graphroot and the digest of that graphroot's storage.conf. A
+    committed pre-spawn ``group_bound`` lease with no binding yet is pending,
+    not legacy unbound; the observer enforces a bounded grace and a live exact
+    controller before it can remain an active lease.
+    """
+    mode = event.get("mode")
+    require_supported_mode(mode)
+    if mode != "build":
+        return
+    group_bound = event.get("group_bound") is True
+    pid, pgid = event.get("pid"), event.get("pgid")
+    finger = event.get("fingerprint")
+    graphroot = event.get("graphroot")
+    digest = event.get("storage_conf_sha256")
+    has_binding = any(value is not None
+                      for value in (pgid, finger, graphroot, digest))
+    if not has_binding:
+        if group_bound:
+            return  # pending exact-group bind, bounded by the observer
+        raise GuardExceeded("watchdog_unsupported_mode")
+    if (not group_bound
+            or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0
+            or pgid != pid
+            or not isinstance(finger, (list, tuple)) or len(finger) != 3
+            or not isinstance(finger[0], int) or isinstance(finger[0], bool)
+            or finger[0] <= 0
+            or not isinstance(finger[1], int) or isinstance(finger[1], bool)
+            or finger[1] <= 0
+            or not isinstance(finger[2], str) or not finger[2]
+            or not isinstance(graphroot, str) or not graphroot
+            or not isinstance(digest, str) or not SHA64.fullmatch(digest)):
+        raise GuardExceeded("watchdog_unsupported_mode")
 
 # Only reasons the watchdog itself can fail closed with that are also valid
 # receipt failure reasons may travel into a receipt. Every other observer fault
@@ -106,7 +148,12 @@ def durable_deadline(root, ident, wall_seconds):
 
 
 def require_supported_mode(mode):
-    """Fail closed for modes the independent watchdog cannot supervise."""
+    """Fail closed for modes the independent watchdog cannot supervise.
+
+    ``build`` is admitted only because ``launch.operate`` binds the launcher
+    to its exact process group before the operator can release the arm; an
+    unbound generic build lease still fails closed in watchdog.bound_from_lease.
+    """
     if mode not in SUPPORTED_MODES:
         raise GuardExceeded("watchdog_unsupported_mode")
 

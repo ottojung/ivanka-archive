@@ -11,7 +11,8 @@ class GuardExceeded(Exception):
     """
 
     def __init__(self, reason, *, peak_rss=None, guard_result=None,
-                 teardown=None, teardown_error=None, identity_observation=None):
+                 teardown=None, teardown_error=None, identity_observation=None,
+                 measurement_detail=None):
         super().__init__(reason)
         self.reason = reason
         self.peak_rss = peak_rss
@@ -21,6 +22,9 @@ class GuardExceeded(Exception):
         # Bound-vs-observed identity at the moment of failure. Diagnostic only;
         # it never changes the fail-closed decision.
         self.identity_observation = identity_observation
+        # Privacy-safe diagnostic for build-only RSS failures: structural flags
+        # and error classes only, never command lines or paths.
+        self.measurement_detail = measurement_detail
 
 
 class TeardownError(Exception):

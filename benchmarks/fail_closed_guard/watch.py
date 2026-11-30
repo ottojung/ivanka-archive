@@ -78,7 +78,7 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
                 interval=0.5, rss_fn=None, attestation=None, start=None,
                 heartbeat=None, disk_path=None, disk_reserve_bytes=None,
                 disk_usage=None, strict_proof=False, deadline_utc=None,
-                attest_exit=None):
+                attest_exit=None, rss_retry=0):
     """Sample a bound container tree; fail closed on any unknown state.
 
     `stop(cid)` must be CID-only with teardown proof. The watcher never
@@ -100,6 +100,11 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     result. A missing ``/proc`` PID or a launcher poll that merely stopped
     reporting liveness is never enough. Without it a caller keeps the legacy
     exit behaviour.
+
+    `rss_retry` allows only bounded fresh /proc resamples after a build-only
+    sampler reports measurement_unavailable. It never extends the wall budget,
+    never skips a live or unreadable member, and never accepts an identity
+    change. A retry that still cannot prove a full sample re-raises fail-closed.
     """
     del disk_path, disk_reserve_bytes, disk_usage
     if limit <= 0 or wall_seconds <= 0 or interval <= 0:
@@ -112,6 +117,7 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     last_identity = None
     natural_exit = None
     disk_observation = None
+    rss_retries_used = 0
     cid = binding.get("cid")
 
     def deadline_expired():
@@ -140,6 +146,8 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
             disk_observation=disk_observation, natural_exit=natural_exit)
         if teardown is not None:
             exc.teardown = teardown
+        if rss_retries_used:
+            exc.guard_result["rss_resnapshot_retries"] = rss_retries_used
         return exc
 
     def stop_once():
@@ -199,19 +207,50 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
                     group = []
                     used = rss_fn(table, binding)
             except GuardExceeded as exc:
-                if exc.reason in ("identity_lost", "measurement_unavailable"):
-                    if attest_exit is not None:
-                        # An unreadable or vanished /proc record says nothing
-                        # about the bound container. Only exact-CID absence
-                        # plus a real launcher result may end the arm; a live
-                        # CID or an unusable inspection keeps this fail-closed.
-                        natural_exit = attest_before_success()
-                        break
-                    # Legacy callers still accept a launcher that stopped
-                    # reporting liveness; pilots must use attest_exit.
-                    if not running():
-                        break
-                raise
+                if (exc.reason == "measurement_unavailable"
+                        and rss_retry > 0 and rss_fn is not None
+                        and running() and not deadline_expired()):
+                    detail = exc.measurement_detail or {}
+                    retried = 0
+                    last_detail = detail
+                    resolved = False
+                    while retried < rss_retry:
+                        if deadline_expired() or not running():
+                            break
+                        table = snapshot()
+                        try:
+                            sampled = rss_fn(table, binding)
+                        except GuardExceeded as retry_exc:
+                            if retry_exc.reason != "measurement_unavailable":
+                                raise
+                            last_detail = retry_exc.measurement_detail or {}
+                            retried += 1
+                        else:
+                            used = sampled
+                            rss_retries_used += retried + 1
+                            resolved = True
+                            break
+                    if not resolved:
+                        rss_retries_used += retried
+                        raise GuardExceeded(
+                            "measurement_unavailable",
+                            measurement_detail=dict(
+                                last_detail, scope=detail.get("scope", "member"),
+                                resnapshot_exhausted=True, retries=retried))
+                else:
+                    if exc.reason in ("identity_lost", "measurement_unavailable"):
+                        if attest_exit is not None:
+                            # An unreadable or vanished /proc record says nothing
+                            # about the bound container. Only exact-CID absence
+                            # plus a real launcher result may end the arm; a live
+                            # CID or an unusable inspection keeps this fail-closed.
+                            natural_exit = attest_before_success()
+                            break
+                        # Legacy callers still accept a launcher that stopped
+                        # reporting liveness; pilots must use attest_exit.
+                        if not running():
+                            break
+                    raise
             peak = used if peak is None else max(peak, used)
             if used > limit:
                 event = {"schema": "ivanka.fail-closed-guard.v1",
@@ -223,11 +262,8 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
                 stop_once()
                 raise GuardExceeded("observed_rss_limit")
             try:
-                # Founder Intent 018: the legacy measurement callback is a
-                # liveness probe only. A None (no measurement) is a valid
-                # neutral result, not a missing observation. Real exceptions
-                # still fail closed.
-                measure()
+                if measure() is None:
+                    raise GuardExceeded("measurement_unavailable")
             except GuardExceeded:
                 raise
             except Exception as exc:
@@ -250,7 +286,10 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
         stop_once()
     except GuardExceeded as exc:
         raise collect(exc)
-    return _result(binding, peak, teardown, attestation=attestation,
-                   identity_observation=last_identity,
-                   disk_observation=disk_observation,
-                   natural_exit=natural_exit)
+    result = _result(binding, peak, teardown, attestation=attestation,
+                     identity_observation=last_identity,
+                     disk_observation=disk_observation,
+                     natural_exit=natural_exit)
+    if rss_retries_used:
+        result["rss_resnapshot_retries"] = rss_retries_used
+    return result

@@ -1,1 +1,25 @@
-{"schema":"ivanka.px.guard-source-identity.v1","source_commit":"b777f34976bb338ba3652239feffe99510326e44","sources":{"benchmarks/assembler_bench/exploratory_runtime/monitor.py":"59bdce7311ca54f13f9cd1962976f470d6b1bf6e357a8d711d4a39f422404c63","benchmarks/assembler_bench/exploratory_space.py":"f9f56318c06a1fd792639441b7aa4c61e047fa3e0a13c89c542365f50eb446fc","benchmarks/fail_closed_guard/binding.py":"1e764c6a358ddc3b58fe09aa0948d6309b00942936ac525d93ef17d19516e945","benchmarks/fail_closed_guard/build.py":"4d01b152b5970b14d9084b1137af5c776b5b742fe257509c69038207c3a64119","benchmarks/fail_closed_guard/copy_overlay.py":"b283436271efd4370540a3f181be2366991c3edc210ffeeeffcaeaa9f57a355f","benchmarks/fail_closed_guard/copy_overlay_helper.py":"8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5","benchmarks/fail_closed_guard/identity.py":"1feecc9e75e71c4bf54b2dbd960cc92886fa00cd9a564c7d220e90f4163aa973","benchmarks/fail_closed_guard/lease.py":"02f9e4932ce01697a6baa6b3200673cf3df0d52f7be7292d657991a10184ac03","benchmarks/fail_closed_guard/natural_exit.py":"9e7e4dda884896fa102e0d5af50d743780aa5617025698ea2574284b7af55daa","benchmarks/fail_closed_guard/orphans.py":"6d5e7d3c62a2bdba7a15af2ea69b99b8c6674cab72996e660d39a148587e41b2","benchmarks/fail_closed_guard/proc.py":"ee1438ba99b936a1a799913407e391f03bf90b0c22c89fd73a42570cdddef78a","benchmarks/fail_closed_guard/startup.py":"80b07ce334fa99691ed0a89baf9aa803d4e67631be72c022188963f094ae7b6d","benchmarks/fail_closed_guard/watch.py":"255b4b143e2e2aa952f3f390007c1e4f920cc750d5979df0cfa38d365c8a14c7","benchmarks/fail_closed_guard/watchdog.py":"62ca886b02ffee1a947257a8cd3f4769b2949a58d1ba6884312dd898e8f16dc0","benchmarks/fail_closed_guard/watchdog_cli.py":"0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d","benchmarks/fail_closed_guard/watchdog_contract.py":"6bede6e674d633caf503877af2bd3ca444d96846650ed56418bf21250e00076b","benchmarks/memory_guard/guard.py":"6e096ffb7cae5014595a6aaa889beb2ed7d05172588556adb6a82ffa23e32dbe","benchmarks/memory_guard/proc.py":"086ce9aca6d73703216e841d8e9b580cab6678e743f868d6e133a50ba0d69e72","benchmarks/memory_guard/signals.py":"b5a4dc351da3fc9144bcfad7a26059a849e9c5a58980c26e3c004ad817d88c53"}}
+{
+  "schema": "ivanka.px.guard-source-identity.v1",
+  "source_commit": "b777f34976bb338ba3652239feffe99510326e44",
+  "sources": {
+    "benchmarks/assembler_bench/exploratory_runtime/monitor.py": "a290ec6080afd5c53e74d339ac90be495eabafd2572bfd4d5993efb9f69c7e85",
+    "benchmarks/assembler_bench/exploratory_space.py": "f9f56318c06a1fd792639441b7aa4c61e047fa3e0a13c89c542365f50eb446fc",
+    "benchmarks/fail_closed_guard/binding.py": "1e764c6a358ddc3b58fe09aa0948d6309b00942936ac525d93ef17d19516e945",
+    "benchmarks/fail_closed_guard/build.py": "0013dc2b52920fa900f55524b63a3762de7afaba817a738c2ba754bde9a80edc",
+    "benchmarks/fail_closed_guard/copy_overlay.py": "9ecf5568a2d01db64749b29d89e34237bb5ae17ecd2c5b2054adfd5bbf1642a9",
+    "benchmarks/fail_closed_guard/copy_overlay_helper.py": "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5",
+    "benchmarks/fail_closed_guard/identity.py": "1feecc9e75e71c4bf54b2dbd960cc92886fa00cd9a564c7d220e90f4163aa973",
+    "benchmarks/fail_closed_guard/lease.py": "02f9e4932ce01697a6baa6b3200673cf3df0d52f7be7292d657991a10184ac03",
+    "benchmarks/fail_closed_guard/natural_exit.py": "9e7e4dda884896fa102e0d5af50d743780aa5617025698ea2574284b7af55daa",
+    "benchmarks/fail_closed_guard/orphans.py": "6d5e7d3c62a2bdba7a15af2ea69b99b8c6674cab72996e660d39a148587e41b2",
+    "benchmarks/fail_closed_guard/proc.py": "ee1438ba99b936a1a799913407e391f03bf90b0c22c89fd73a42570cdddef78a",
+    "benchmarks/fail_closed_guard/startup.py": "80b07ce334fa99691ed0a89baf9aa803d4e67631be72c022188963f094ae7b6d",
+    "benchmarks/fail_closed_guard/watch.py": "f6741bdae799c9b0db337766a87e0fbe9acfecaab1c16e77623227942fd93b1a",
+    "benchmarks/fail_closed_guard/watchdog.py": "62ca886b02ffee1a947257a8cd3f4769b2949a58d1ba6884312dd898e8f16dc0",
+    "benchmarks/fail_closed_guard/watchdog_cli.py": "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d",
+    "benchmarks/fail_closed_guard/watchdog_contract.py": "6bede6e674d633caf503877af2bd3ca444d96846650ed56418bf21250e00076b",
+    "benchmarks/memory_guard/guard.py": "6e096ffb7cae5014595a6aaa889beb2ed7d05172588556adb6a82ffa23e32dbe",
+    "benchmarks/memory_guard/proc.py": "086ce9aca6d73703216e841d8e9b580cab6678e743f868d6e133a50ba0d69e72",
+    "benchmarks/memory_guard/signals.py": "b5a4dc351da3fc9144bcfad7a26059a849e9c5a58980c26e3c004ad817d88c53"
+  }
+}

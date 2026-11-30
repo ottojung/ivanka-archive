@@ -6,6 +6,12 @@ import time
 from . import identity, proc, tree
 from .errors import GuardExceeded, TeardownError
 
+# A natural-exit finalization may re-read a fast-changing /proc a bounded
+# number of times. The elapsed teardown deadline stays binding; this cap also
+# terminates callers whose injected clock or sleep does not advance (hermetic
+# tests and stalled hosts). It never relaxes proof or authorizes a signal.
+NATURAL_EXIT_RESNAPSHOT_LIMIT = 8
+
 
 def bind_launcher(pid, snapshot=None):
     table = snapshot if snapshot is not None else proc.snapshot()
@@ -20,7 +26,25 @@ def rss(table, binding):
     """Builds share the host PID namespace: use identity + PPID descendants."""
     pid = identity.locate(binding["fingerprint"], table,
                           bound_pid=binding.get("pid"))
-    return tree.rss_bytes(table, tree.descendants(table, pid))
+    # The bound launcher is the root of the sampled tree. It must have a real
+    # RSS observation; allowing exited children must never let the root itself
+    # be skipped merely because a descendant still has a readable RSS.
+    root = table.get(pid)
+    detail = tree._failure_detail(pid, root, "root")
+    if (root is None or root.get("pid") != pid
+            or root.get("rss") is None):
+        raise GuardExceeded("measurement_unavailable",
+                            measurement_detail=detail)
+    # Build-only: a short-lived compiler child may exit between /proc reads.
+    # Drop only same-PID records whose two stat reads prove the same starttime
+    # and a Z/X/x exit; a live child with unreadable VmRSS still fails closed.
+    try:
+        return tree.rss_bytes(table, tree.descendants(table, pid),
+                              allow_exited=True, scope="member")
+    except GuardExceeded as exc:
+        if exc.measurement_detail is None:
+            exc.measurement_detail = {"scope": "member"}
+        raise
 
 
 def stop_group(binding, proc_handle, timeout=5):
@@ -41,35 +65,22 @@ def stop_group(binding, proc_handle, timeout=5):
     raise TeardownError("build_group_survived")
 
 
-def _quiescent_proof(pgid, table, quiesced):
-    if quiesced is None:
-        return None
-    proof = quiesced(pgid, table)
-    if not proof:
-        return None
-    detail = proof if isinstance(proof, dict) else {}
-    result = {"process_group": pgid, "stopped": True,
-              "method": "verified_quiescent_group",
-              "quiesced": True, "reaped": False,
-              "kernel_enforcement": False}
-    zombies = detail.get("quiescent_zombies")
-    if zombies is not None:
-        result["quiescent_zombies"] = zombies
-    return result
-
-
 def stop_group_by_id(pgid, *, snapshot=None, sleep=None, clock=None,
-                     timeout=5, verify=None, absent=None, quiesced=None):
+                     timeout=5, verify=None, absent=None, quiesced=None,
+                     natural_exit=False):
     """Signal only an exactly verified live group; prove absence conservatively.
 
     ``verify(pgid, table)`` must confirm the bound immutable identity before
-    every signal and ``absent(pgid, table)`` must prove the exact group is gone
-    before a proof is claimed. With either callback missing the call refuses,
-    so a reused PGID is never signalled or reported as reaped. A bound helper
-    that already exited on its own is a completed teardown, not identity loss:
-    proven absence resolves without sending any signal. A natural completion
-    may leave stat-proven zombies; ``quiesced`` may prove those members are not
-    runnable without claiming they were reaped.
+    every signal and ``absent(pgid, table)`` must confirm it is gone before a
+    proof is claimed. With either callback missing the call refuses, so a
+    reused PGID is never signalled or reported as reaped.
+
+    For a build whose launcher already reported a real non-None exit status,
+    ``natural_exit`` allows a no-signal proof only when a full trustworthy
+    snapshot proves the exact group absent, or ``quiesced`` proves only
+    kernel-verified zombies remain. An escaped live descendant is still
+    signalled after exact identity verification; an unproven group always
+    fails closed.
     """
     pgid = int(pgid)
     if pgid <= 0 or verify is None or absent is None:
@@ -79,48 +90,55 @@ def stop_group_by_id(pgid, *, snapshot=None, sleep=None, clock=None,
     take = snapshot if snapshot is not None else proc.snapshot
     deadline = now() + timeout
     table = take()
-    if not verify(pgid, table):
-        if absent(pgid, table):
-            # A fast COPY-only helper can finish before its stop callback.
-            # Proof that neither the bound identity nor its PGID remains is a
-            # verified natural exit: no signal is sent and no live group is
-            # claimed as reaped. An unattestable or live group is still refused.
+
+    def proven_absent(current):
+        # The bound identity/PGID absence predicate is keyed on immutable
+        # facts. It must never turn an unreadable process record into proof
+        # that the exact owned group is gone.
+        return absent(pgid, current) and not any(
+            isinstance(record, dict) and record.get("structural_unavailable")
+            for record in current.values())
+
+    def natural_proof(current):
+        if natural_exit and proven_absent(current):
             return {"process_group": pgid, "stopped": True,
-                    "method": "verified_exact_group",
-                    "pre_exited": True, "kernel_enforcement": False}
-        proof = _quiescent_proof(pgid, table, quiesced)
-        if proof is not None and now() < deadline:
-            # A second fresh snapshot inside the same durable deadline proves
-            # the quiescent state is stable and not a single-snapshot race.
+                    "method": "natural_exit_absence_proven",
+                    "kernel_enforcement": False}
+        if natural_exit and quiesced is not None and quiesced(pgid, current):
+            return {"process_group": pgid, "stopped": True,
+                    "method": "natural_exit_quiesced",
+                    "kernel_enforcement": False}
+        return None
+
+    proof = natural_proof(table)
+    if proof is None and natural_exit and not verify(pgid, table):
+        # A fast helper can exit between /proc reads: unrelated same-tick
+        # tasks visible in one snapshot may be gone in the next. Re-read
+        # inside the SAME teardown deadline and a fixed re-read cap, without
+        # any signal, until exact absence/quiescence is proved or the exact
+        # group is found live. Persistent ambiguity and a still-live group
+        # still fail closed.
+        resnapshots = 0
+        while (proof is None and resnapshots < NATURAL_EXIT_RESNAPSHOT_LIMIT
+               and now() < deadline and not verify(pgid, table)):
             nap(min(0.1, max(0.0, deadline - now())))
-            confirm = _quiescent_proof(pgid, take(), quiesced)
-            if confirm is not None:
-                proof["pre_exited"] = True
-                proof["fresh_confirmations"] = 2
-                return proof
-        raise TeardownError("identity_lost_before_signal")
+            table = take()
+            resnapshots += 1
+            proof = natural_proof(table)
+    if proof is not None:
+        return proof
+    if not verify(pgid, table):
+        raise TeardownError("natural_exit_unproven" if natural_exit
+                            else "identity_lost_before_signal")
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         pass
     while True:
         table = take()
-        if not verify(pgid, table):
-            if absent(pgid, table):
-                return {"process_group": pgid, "stopped": True,
-                        "method": "verified_exact_group",
-                        "kernel_enforcement": False}
-            proof = _quiescent_proof(pgid, table, quiesced)
-            if proof is not None and now() < deadline:
-                # Mirror the pre-signal path: a second fresh snapshot inside the
-                # same deadline proves the post-signal quiescent state is stable
-                # and not a single-snapshot race. An unconfirmed proof fails
-                # closed rather than claiming a stopped group.
-                nap(min(0.1, max(0.0, deadline - now())))
-                confirm = _quiescent_proof(pgid, take(), quiesced)
-                if confirm is not None:
-                    proof["fresh_confirmations"] = 2
-                    return proof
+        if absent(pgid, table) and not verify(pgid, table):
+            return {"process_group": pgid, "stopped": True,
+                    "method": "verified_exact_group", "kernel_enforcement": False}
         if now() >= deadline:
             raise TeardownError("build_group_survived")
         nap(min(0.1, max(0.0, deadline - now())))

@@ -296,16 +296,15 @@ def _owned(bound):
 
 
 def _teardown(bound, *, pinned, graphroot, snapshot, sleep, monotonic,
-              command, baseline, stop=None, cleanup=None):
-    verify, absent, quiesced = _owned(bound)
+              command, baseline, stop=None, cleanup=None, natural_exit=False):
+    verify, absent = watchdog.group_callbacks(bound)
     pgid = bound["pgid"]
-    # Quiescence is an explicit COPY-only proof: stat-proven zombies may remain,
-    # but no runnable or ambiguous member is accepted and no reaping is claimed.
+    quiesced = lambda _pgid, table: watchdog.group_quiesced(bound, table)
     terminate = stop if stop is not None else (
-        lambda value: build.stop_group_by_id(value, snapshot=snapshot,
-                                              sleep=sleep, clock=monotonic,
-                                              verify=verify, absent=absent,
-                                              quiesced=quiesced))
+        lambda value: build.stop_group_by_id(
+            value, snapshot=snapshot, sleep=sleep, clock=monotonic,
+            verify=verify, absent=absent, quiesced=quiesced,
+            natural_exit=natural_exit))
     reclaim = cleanup if cleanup is not None else (
         lambda: orphans.reclaim_owned(
             pinned, graphroot, baseline,
@@ -464,25 +463,65 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
             (permission or os.write)(write_fd, b"G")
             os.close(write_fd)
             write_fd = None
-            while handle.poll() is None:
+            while True:
+                # Poll immediately before every sample. A short COPY-only
+                # build can finish during the sleep; measuring the resulting
+                # zombie tree is neither a live measurement nor a failure.
+                if handle.poll() is not None:
+                    break
                 if now() >= deadline or mono() >= deadline_mono:
                     raise GuardExceeded("wall_limit")
                 emitter.refresh()
                 nap(INTERVAL)
+                # Re-check the real terminal status after the sleep, before
+                # any /proc sample or group verification.
+                if handle.poll() is not None:
+                    break
                 table = take()
                 bound = watchdog.bound_from_lease(root, ident, pinned)
-                observed = watchdog.verify_group_bound(bound, table)
-                state["peak_rss"] = max(state["peak_rss"] or 0,
-                                        observed["rss"])
-                if observed["rss"] > limit:
-                    raise GuardExceeded("observed_rss_limit")
+                observed = None
+                measurement_error = None
+                try:
+                    observed = watchdog.verify_group_bound(bound, table)
+                except GuardExceeded as exc:
+                    measurement_error = exc
+                # A trustworthy RSS observation captured before the launcher
+                # exited is still a real measurement. Enforce its limit before
+                # considering terminal finalization; never discard it merely
+                # because the launcher has since stopped reporting liveness.
+                if observed is not None:
+                    state["peak_rss"] = max(state["peak_rss"] or 0,
+                                            observed["rss"])
+                    if observed["rss"] > limit:
+                        raise GuardExceeded("observed_rss_limit")
+                # The launcher can exit between the poll and this snapshot, or
+                # while the snapshot is assembled. The real wait status is the
+                # only terminal evidence. If this table carries no usable
+                # measurement, finalize only with an earlier live measurement
+                # plus a fresh full absence/quiescence proof.
+                if handle.poll() is not None:
+                    if observed is None:
+                        # Never excuse a real identity mismatch (for example a
+                        # reused PID). Only a measurement gap may be finalized,
+                        # and the group proof must come from a FRESH snapshot,
+                        # not the stale table that failed to measure.
+                        if (measurement_error is None
+                                or measurement_error.reason
+                                not in watchdog.GROUP_FINALIZATION_REASONS
+                                or state.get("peak_rss") is None):
+                            raise measurement_error
+                        proof_table = take()
+                        if not (
+                                watchdog.group_absence_proven(bound, proof_table)
+                                or watchdog.group_quiesced(bound, proof_table)):
+                            raise measurement_error
+                    break
+                if observed is None:
+                    raise measurement_error
             if now() >= deadline or mono() >= deadline_mono:
                 raise GuardExceeded("wall_limit")
-            # The direct launcher is the one child this process owns. Poll has
-            # already reaped it; a bounded wait makes the reaping explicit and
-            # never waits on a process that is still running.
-            if hasattr(handle, "wait"):
-                handle.wait(timeout=0)
+            # The launcher's own wait status is the only completion evidence.
+            exit_code = handle.poll()
             image = verify_image_receipt(validated, job_env, command)
             if now() >= deadline or mono() >= deadline_mono:
                 raise GuardExceeded("wall_limit")
@@ -490,8 +529,8 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
             proof = _teardown(
                 bound, pinned=pinned, graphroot=graphroot, snapshot=take,
                 sleep=nap, monotonic=mono, command=command, baseline=baseline,
-                stop=stop, cleanup=cleanup)
-            exit_code = handle.poll()
+                stop=stop, cleanup=cleanup,
+                natural_exit=exit_code is not None)
             expired = now() >= deadline or mono() >= deadline_mono
             if expired:
                 # The budget ended during inspect/teardown: keep the proof but
@@ -523,7 +562,9 @@ def run(root, plan, *, expected_base, expected_commit, graphroot, env=None,
                             bound, pinned=pinned, graphroot=graphroot,
                             snapshot=take, sleep=nap, monotonic=mono,
                             command=command, baseline=baseline,
-                            stop=stop, cleanup=cleanup)
+                            stop=stop, cleanup=cleanup,
+                            natural_exit=(handle is not None
+                                          and handle.poll() is not None))
                         watchdog.append_group_evidence(
                             root, ident, reason=reason, result="fail_closed",
                             proof=proof)

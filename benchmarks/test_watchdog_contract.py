@@ -11,11 +11,67 @@ from fail_closed_guard.errors import GuardExceeded
 sys.path.insert(0, str(Path(__file__).parent))
 from fail_closed_guard.watchdog_contract import (  # noqa: E402
     downgrade_on_watchdog_teardown, durable_deadline,
-    require_supported_mode, require_watchdog_readiness)
+    require_supported_event, require_supported_mode,
+    require_watchdog_readiness)
 
 
 def rec(pid, start, ns):
     return {"pid": pid, "starttime": start, "pid_ns": ns}
+
+
+class GenericBuildGroupTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_generic_build_mode_is_supported(self):
+        require_supported_mode("build")
+        require_supported_mode("copy_overlay")
+        require_supported_mode("pilot")
+        with self.assertRaises(GuardExceeded) as caught:
+            require_supported_mode("anything-else")
+        self.assertEqual(caught.exception.reason, "watchdog_unsupported_mode")
+
+    def test_group_bound_generic_build_is_supervised(self):
+        lease.acquire(self.root, "builder", "build", group_bound=True)
+        lease.bind_group(self.root, "builder", 100, 100, [10, 7, "c"],
+                         mode="build", graphroot="/own/store",
+                         storage_conf_sha256="a" * 64)
+        bound = watchdog.bound_from_lease(self.root, "builder", {})
+        self.assertEqual(bound["state"], "bound_group")
+        self.assertEqual(bound["mode"], "build")
+        self.assertEqual(bound["pid"], 100)
+        self.assertEqual(bound["pgid"], 100)
+
+    def test_committed_prebind_is_pending_and_legacy_unbound_refused(self):
+        lease.acquire(self.root, "builder", "build", group_bound=True)
+        bound = watchdog.bound_from_lease(self.root, "builder", {})
+        self.assertEqual(bound["state"], "pending_group")
+        self.assertEqual(bound["mode"], "build")
+        require_supported_event({"mode": "build", "group_bound": True})
+        with self.assertRaises(GuardExceeded):
+            require_supported_event({"mode": "build", "pid": 100,
+                                     "fingerprint": [10, 7]})
+
+    def test_build_group_ignores_only_proven_exited_children(self):
+        def row(pid, rss, state, exit_proven=False, ppid=1, pgid=100):
+            return {"pid": pid, "ppid": ppid, "pgid": pgid,
+                    "starttime": 10 if pid == 100 else 11, "pid_ns": 7,
+                    "cmdline_sha": "c", "state": state,
+                    "exit_proven": exit_proven, "rss": rss,
+                    "cgroup": "0::/", "structural_unavailable": False}
+
+        bound = {"state": "bound_group", "mode": "build", "pid": 100,
+                 "pgid": 100, "fingerprint": (10, 7, "c"), "stable": True}
+        table = {100: row(100, 1000, "S"),
+                 101: row(101, None, "Z", exit_proven=True, ppid=100)}
+        observed = watchdog.verify_group_bound(bound, table)
+        self.assertEqual(observed["rss"], 1000)
+        table[101] = row(101, None, "R", ppid=100)
+        with self.assertRaises(GuardExceeded) as caught:
+            watchdog.verify_group_bound(bound, table)
+        self.assertEqual(caught.exception.reason, "measurement_unavailable")
 
 
 class WatchdogContractTests(unittest.TestCase):
@@ -78,9 +134,12 @@ class WatchdogContractTests(unittest.TestCase):
         self.assertEqual(durable_deadline(self.root, "arm", 2400), 2900.0)
         self.assertEqual(durable_deadline(self.root, "arm", 99999), 2900.0)
 
-    def test_build_mode_fails_closed_before_spawn(self):
+    def test_process_group_build_mode_is_supported_unbound_is_not(self):
+        # Generic builds bind the exact session-leader process group before
+        # admission; an arbitrary mode is still refused.
+        require_supported_mode("build")
         with self.assertRaises(GuardExceeded) as caught:
-            require_supported_mode("build")
+            require_supported_mode("unbound")
         self.assertEqual(caught.exception.reason, "watchdog_unsupported_mode")
 
     def test_watchdog_teardown_downgrades_finished_receipt(self):

@@ -1,9 +1,6 @@
 """Namespace-complete membership and conservative RSS summation."""
 from .errors import GuardExceeded
-
-# /proc/<pid>/stat field 3. A zombie has already released its resident pages;
-# only a state positively read as Z may contribute a zero RSS observation.
-ZOMBIE_STATE = "Z"
+from .proc import EXIT_STATES
 
 
 def descendants(table, root):
@@ -45,29 +42,55 @@ def members(table, anchor_pid, finger=None):
     return group
 
 
-def rss_bytes(table, pids):
-    """Conservative sum: only a proven zombie may contribute zero RSS.
+def _failure_detail(pid, record, scope):
+    """Privacy-safe structural flags for one failed RSS observation."""
+    if record is None:
+        return {"scope": scope, "pid": pid, "record_present": False}
+    return {"scope": scope, "pid": pid, "record_present": True,
+            "pid_field": record.get("pid"),
+            "ppid": record.get("ppid"), "pgid": record.get("pgid"),
+            "starttime": record.get("starttime"), "state": record.get("state"),
+            "exit_proven": record.get("exit_proven"),
+            "rss_present": record.get("rss") is not None,
+            "stat_first_error": record.get("stat_first_error"),
+            "stat_second_error": record.get("stat_second_error"),
+            "status_error": record.get("status_error"),
+            "pid_ns_present": record.get("pid_ns") is not None,
+            "identity_hash_present": record.get("cmdline_sha") is not None,
+            "structural_unavailable": record.get("structural_unavailable")}
 
-    A null RSS from ``proc.snapshot`` is a measurement gap, not a zero-byte
-    reading, and still fails closed. The sole exception is a member whose
-    ``state`` was actually read from /proc stat as ``Z``: a zombie has no
-    resident pages, so counting it as zero neither hides live memory nor
-    admits a fabricated observation. A live, unreadable, or ambiguous member
-    (missing/unknown state) keeps the whole sample ``measurement_unavailable``.
+
+def rss_bytes(table, pids, *, allow_exited=False, scope="member"):
+    """Conservative sum: one unreadable/null RSS makes the whole sample null.
+
+    ``allow_exited`` is for the build-only launcher-tree sampler. A child that
+    exited between the ``stat`` and ``status`` reads can leave a readable
+    structural record with a null VmRSS. It is skipped only when two stat reads
+    proved the exact same PID starttime and a final Z/X/x state. A missing
+    table entry, PID mismatch, missing starttime, live unreadable VmRSS or any
+    pilot sample still fails closed. A build failure attaches privacy-safe
+    structural diagnostics to the GuardExceeded detail.
     """
-    total = 0
-    measured = False
+    values = []
     for pid in pids:
+        # The caller derived pids from this same snapshot table. A missing
+        # entry is a lost observation, never a zero-byte process.
         record = table.get(pid)
-        if record is None:
-            continue
+        detail = _failure_detail(pid, record, scope)
+        if record is None or record.get("pid") != pid:
+            raise GuardExceeded("measurement_unavailable",
+                                measurement_detail=detail)
         value = record.get("rss")
         if value is None:
-            if record.get("state") != ZOMBIE_STATE:
-                raise GuardExceeded("measurement_unavailable")
-            value = 0
-        total += value
-        measured = True
-    if not measured:
-        raise GuardExceeded("measurement_unavailable")
-    return total
+            if (allow_exited and record.get("exit_proven") is True
+                    and record.get("starttime") is not None
+                    and record.get("state") in EXIT_STATES):
+                continue
+            raise GuardExceeded("measurement_unavailable",
+                                measurement_detail=detail)
+        values.append(value)
+    if not values:
+        raise GuardExceeded("measurement_unavailable",
+                            measurement_detail={"scope": scope,
+                                                "empty_sample": True})
+    return sum(values)

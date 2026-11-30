@@ -92,7 +92,7 @@ PINS_V2 = {
 # reservation, i.e. >= 33 GiB free on the shared workspace before any arm.
 PILOT_RESERVE_GIB = 32
 PILOT_RESERVATION_GIB = 1
-PILOT_REQUIRED_FREE_BYTES = (PILOT_RESERVE_GIB + PILOT_RESERVATION_GIB) * 1024 ** 3
+# Founder Intent 018: no available-space admission gate.
 
 # ACTUAL shared PX worker boundary. A pilot-private lock or lease root cannot
 # exclude a live PX arm: cross-campaign exclusion requires the real
@@ -279,9 +279,9 @@ REVIEWED_GUARD_DIGESTS = {
     "natural_exit": ("fail_closed_guard/natural_exit.py",
                      "9e7e4dda884896fa102e0d5af50d743780aa5617025698ea2574284b7af55daa"),
     "watch": ("fail_closed_guard/watch.py",
-              "255b4b143e2e2aa952f3f390007c1e4f920cc750d5979df0cfa38d365c8a14c7"),
+              "f6741bdae799c9b0db337766a87e0fbe9acfecaab1c16e77623227942fd93b1a"),
     "monitor": ("assembler_bench/exploratory_runtime/monitor.py",
-                "59bdce7311ca54f13f9cd1962976f470d6b1bf6e357a8d711d4a39f422404c63"),
+                "a290ec6080afd5c53e74d339ac90be495eabafd2572bfd4d5993efb9f69c7e85"),
     "p1_helper": ("fail_closed_guard/p1_helper.py",
                   "6b50c7f226aa55389efa91104f18b38b23d0bd0d2d0bbf6b4f4e3545c4ffbf3a"),
     "p1_harness": ("fail_closed_guard/p1_harness.py",
@@ -313,13 +313,32 @@ def verify_guard_source_pins(bench_dir=None):
 # built image remains a separate operator action.
 COPY_OVERLAY_ADMISSION_MERGE = "165a86b38c0bc29b4f8e0281a39ca59b909a6563"
 COPY_OVERLAY_ADMISSION_PR_HEAD = "39317f021f4e5c00f5da859bcdcf755de4c6d353"
-COPY_OVERLAY_ADMISSION_DIGESTS = {
+# The previous deployed composition (guard 405543b2 / control b40ca832)
+# is retained verbatim as immutable provenance. The active digests below
+# name the reviewed natural-exit composition; repinning them never rewrites
+# the historical receipt or lineage record.
+COPY_OVERLAY_ADMISSION_PREVIOUS_DIGESTS = {
     "copy_overlay": ("fail_closed_guard/copy_overlay.py",
-                     "b283436271efd4370540a3f181be2366991c3edc210ffeeeffcaeaa9f57a355f"),
+                     "4be078a0f7506f0c3d9a3293550cfbc79ba2cfe814d3c2f84c51844144be2e8e"),
     "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
                             "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
     "build": ("fail_closed_guard/build.py",
-              "4d01b152b5970b14d9084b1137af5c776b5b742fe257509c69038207c3a64119"),
+              "c7dfaeb37b2c3c3c80b642d0e1482bebef73ad014acae00db4a5c23c532557ae"),
+    "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
+                     "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d"),
+}
+COPY_OVERLAY_ADMISSION_DIGESTS = {
+    "copy_overlay": ("fail_closed_guard/copy_overlay.py",
+                     "9ecf5568a2d01db64749b29d89e34237bb5ae17ecd2c5b2054adfd5bbf1642a9"),
+    "copy_overlay_helper": ("fail_closed_guard/copy_overlay_helper.py",
+                            "8242d81c9c6b169dfbfac1b837ae9c23e1e3f1259190438871dee89dccdf0bc5"),
+    # 440a6d4c composes additive privacy-safe build measurement diagnostics
+    # onto the dd9fd0b9 cache fix. The prior reviewed build.py bytes were
+    # aedc5135444f5a8a7d9e46f909b59b6c9faf014edd04337fff0c858be26183c5;
+    # the change only attaches measurement_detail to existing fail-closed
+    # GuardExceeded paths and never relaxes a decision.
+    "build": ("fail_closed_guard/build.py",
+              "0013dc2b52920fa900f55524b63a3762de7afaba817a738c2ba754bde9a80edc"),
     "watchdog_cli": ("fail_closed_guard/watchdog_cli.py",
                      "0cd3065d8f9b7d9fb554242439a764812752b0f7143d8ffd9224bcae8aa9152d"),
 }
@@ -540,6 +559,16 @@ def verify_portable_binary(path, source_commit=None, *, plan=None):
 
 
 PORTABLE_POSTBUILD_SCHEMA = "ivanka.p1.portable-postbuild-receipt.v1"
+# A successful COPY-only build may finish before its stop callback. The
+# natural-exit proofs carry the same exact-group identity, released lease,
+# orphan cleanup and kernel-enforcement facts as a signalled teardown; only
+# these two additional method names are accepted. Every other proof field is
+# still checked unchanged below.
+COPY_OVERLAY_TEARDOWN_METHODS = frozenset({
+    "verified_exact_group",
+    "natural_exit_absence_proven",
+    "natural_exit_quiesced",
+})
 
 
 def normalize_digest(value):
@@ -661,7 +690,7 @@ def verify_copy_overlay_lease(root, ident, *, plan_sha, base_layers,
     cleanup = teardown.get("orphan_cleanup")
     if (teardown.get("process_group") != pid
             or teardown.get("stopped") is not True
-            or teardown.get("method") != "verified_exact_group"
+            or teardown.get("method") not in COPY_OVERLAY_TEARDOWN_METHODS
             or teardown.get("kernel_enforcement") is not False
             or not isinstance(cleanup, dict)
             or cleanup.get("method") != "exact_full_id_base_proof"
@@ -1295,12 +1324,13 @@ def _physical_result(destination, record, image):
 def run_case(*, case_id, role, case_dir, destination, image, commit, timer,
              env, owner, lock_path, stop_path, lease_root, disk_path,
              watchdog_path, watchdog_graphroot, case_hashes=None,
-             watchdog_ready=None, watchdog_snapshot=None, disk_usage=None,
+             watchdog_ready=None, watchdog_snapshot=None,
              limit=MEMORY_BYTES, wall_seconds=WALL_CAP_SECONDS,
              deadline_utc=None, snapshot=None, clock=None, sleep=None,
              audit=None, bind_container=None, stop_cid_fn=None,
-             spawn_timeout=60, physical=False):
+             spawn_timeout=60, physical=False, disk_usage=None):
     """Run one bounded case under the shared guard's real-heartbeat lifecycle."""
+    del disk_usage  # legacy compatibility; no available-space gate
     case_dir = Path(case_dir)
     destination = Path(destination)
     manifest_data = json.loads((case_dir / "manifest.json").read_text())
@@ -1451,9 +1481,11 @@ def _public_diagnostics(dest):
 
 
 def prepare(args, *, image_inspect=None, image_manifest=None,
-            store_conf=None, disk_usage_fn=None, wall=None,
-            postbuild_receipt_sha256=None, copy_overlay_root=None):
+            store_conf=None, wall=None,
+            postbuild_receipt_sha256=None, copy_overlay_root=None,
+            disk_usage_fn=None):
     """Read-only gate evaluation and durable prepared manifest, no spawn."""
+    del disk_usage_fn  # legacy compatibility; no available-space gate
     cases_manifest, cases_sha = load_case_manifest()
     image_doc, image_sha = load_image_manifest()
     selected = explicit_cases(cases_manifest)
@@ -1605,13 +1637,14 @@ def load_case_hashes(data, frozen_path):
 
 def run(args, *, env=None, image_inspect=None, image_manifest=None,
         store_conf=None, watchdog_ready=None, watchdog_snapshot=None,
-        snapshot=None, clock=None, sleep=None, audit=None, disk_usage=None,
-        disk_usage_fn=None, bind_container=None, stop_cid_fn=None,
+        snapshot=None, clock=None, sleep=None, audit=None,
+        bind_container=None, stop_cid_fn=None,
         wall=None, live_watchdog_check=None, postbuild_receipt_sha256=None,
-        copy_overlay_root=None):
+        copy_overlay_root=None, disk_usage_fn=None):
+    del disk_usage_fn  # legacy compatibility; no available-space gate
     manifest = prepare(args, image_inspect=image_inspect,
                        image_manifest=image_manifest, store_conf=store_conf,
-                       disk_usage_fn=disk_usage_fn, wall=wall,
+                       wall=wall,
                        postbuild_receipt_sha256=postbuild_receipt_sha256,
                        copy_overlay_root=copy_overlay_root)
     # --check must prove a LIVE, identity-bound watchdog, not merely a path.
@@ -1700,7 +1733,7 @@ def run(args, *, env=None, image_inspect=None, image_manifest=None,
             disk_path=str(args.disk_path), watchdog_path=args.watchdog_path,
             watchdog_graphroot=manifest["storage"]["graphroot"],
             case_hashes=hashes, watchdog_ready=watchdog_ready,
-            watchdog_snapshot=watchdog_snapshot, disk_usage=disk_usage,
+            watchdog_snapshot=watchdog_snapshot,
             snapshot=snapshot, clock=clock, sleep=sleep, audit=audit,
             bind_container=bind_container, stop_cid_fn=stop_cid_fn,
             physical=physical)

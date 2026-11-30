@@ -38,7 +38,8 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
         # legacy watchdog-path liveness check only.
         graphroot = str(Path(base["image_store"]).resolve() / "store")
         alive = heartbeat.alive_path(root)
-        if os.environ.get("WATCHDOG_ARMED") == "1":
+        armed = os.environ.get("WATCHDOG_ARMED") == "1"
+        if armed:
             lease.require_clear(root, guard_env,
                                 watchdog_path=alive, graphroot=graphroot,
                                 snapshot=process_snapshot.snapshot,
@@ -53,7 +54,8 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
         argv, cidfile = bind_pilot(root, mode, argv, ident)
         # Ownership is durably recorded before a process/container exists, so
         # a crash between spawn and teardown still blocks the next admission.
-        lease.acquire(root, ident, mode, cidfile=cidfile)
+        lease.acquire(root, ident, mode, cidfile=cidfile,
+                      group_bound=(armed and mode == "build"))
         record = root / ("run-" + ident + ".json")
         log = root / ("run-" + ident + ".log")
         # Podman/import/build temporaries must stay inside the metered project
@@ -75,18 +77,25 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
                      "peak_rss": None, "argv_sha256":
                      hashlib.sha256(repr(argv).encode()).hexdigest()}
             if mode == "build":
-                # Bind the launcher after spawn; a very short build may exit
-                # before its snapshot is readable, in which case bare-PID
-                # liveness is recorded and still fails closed on ambiguity.
+                # Generic guarded build: bind the exact session leader and its
+                # process group before any work is admitted. An unreadable or
+                # ambiguous launcher identity is never downgraded to a bare
+                # PID; the process is reaped and admission fails closed.
                 try:
                     observed = process_snapshot.snapshot().get(proc.pid)
-                    fingerprint = None
-                    if observed is not None:
-                        try:
-                            fingerprint = identity.bind(observed)
-                        except GuardExceeded:
-                            pass
-                    lease.bind(root, ident, proc.pid, fingerprint)
+                    if observed is None:
+                        raise GuardExceeded("binding_unavailable")
+                    fingerprint = identity.bind(observed)
+                    if armed:
+                        storage_conf_sha256 = hashlib.sha256(
+                            (root / "storage.conf").read_bytes()).hexdigest()
+                        lease.bind_group(root, ident, proc.pid, proc.pid,
+                                         fingerprint, mode="build", owner=ident,
+                                         graphroot=graphroot,
+                                         storage_conf_sha256=storage_conf_sha256)
+                    else:
+                        lease.bind_group(root, ident, proc.pid, proc.pid,
+                                         fingerprint, mode="build", owner=ident)
                 except Exception:
                     group(proc)
                     raise
@@ -158,6 +167,8 @@ def operate(registry_path, baseline_path, tool, mode, argv, reserve_bytes):
                     state["bound_cid"] = state.get("bound_cid") or exc.teardown.get("cid")
                 if getattr(exc, "teardown_error", None):
                     state["teardown_error"] = exc.teardown_error
+                if getattr(exc, "measurement_detail", None) is not None:
+                    state["measurement_detail"] = exc.measurement_detail
                 cause = exc.__cause__
                 if cause is not None:
                     # Preserve actual measurement failure; never invent an

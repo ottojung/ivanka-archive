@@ -183,6 +183,7 @@ class WatchTeardownTests(unittest.TestCase):
         self.assertNotIn("natural_exit", caught.exception.guard_result)
 
     def test_disk_probe_ignored_and_wall_limit_enforced(self):
+        """Founder Intent 018: obsolete capacity probe cannot fail the arm."""
         class Live:
             def poll(self):
                 return None

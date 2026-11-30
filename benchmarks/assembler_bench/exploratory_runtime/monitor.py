@@ -1,4 +1,4 @@
-"""Continuous best-effort disk/RSS/time monitor; never a filesystem quota.
+"""Best-effort RSS/time monitor; never a filesystem-capacity guard.
 
 Pilots and builds use the shared fail-closed guard: identity-bound trees,
 null-preserving /proc snapshots, and exact-CID or exact-process-group
@@ -33,6 +33,11 @@ BOUND_ATTESTATION = {
 }
 
 
+def _measured():
+    """Sampler readiness is proved by the bound identity/RSS observation."""
+    return True
+
+
 def attest(observation, *, method=None, version=None, scope=None):
     """Return monitor receipt fields for the sampler that ran.
 
@@ -64,20 +69,19 @@ def _disk(config, margin, measure, retries=2):
 
 
 def _bind_started(proc_handle, cidfile, env, *, start, wall_seconds, interval,
-                  clock, sleep, disk, snapshot):
+                  clock, sleep, snapshot):
     """Bind the issued CID inside the arm's total wall budget.
 
     Podman writes --cidfile asynchronously after spawn. Only a transient
     absence of that safe file is retried: launcher exit, a present but bad
     CID, lost init identity or an exhausted deadline are terminal. Every wait
-    pass still checks disk accounting and launcher liveness, so the startup
-    wait cannot hide a dead job or an admission breach.
+    pass still checks launcher liveness, so the startup wait cannot hide a
+    dead job.
     """
     while True:
         remaining = wall_seconds - (clock() - start)
         if remaining <= 0:
             raise GuardExceeded("binding_unavailable")
-        disk()
         try:
             cid = binding.read_cid(cidfile)
         except (GuardExceeded, OSError) as exc:
@@ -111,12 +115,9 @@ def watch_pilot(proc_handle, config, *, cidfile, env, interval=0.5,
     def take():
         return proc.snapshot() if snapshot is None else snapshot()
 
-    def disk():
-        return _disk(config, margin, measure)
-
     bound = _bind_started(proc_handle, cidfile, env, start=start,
                           wall_seconds=config["wall_seconds"], interval=interval,
-                          clock=clock, sleep=sleep, disk=disk, snapshot=take)
+                          clock=clock, sleep=sleep, snapshot=take)
     if on_bind is not None:
         # The caller durably records the exact CID at this point, before the
         # launcher can be killed with an unowned container still alive.
@@ -145,13 +146,13 @@ def watch_pilot(proc_handle, config, *, cidfile, env, interval=0.5,
     return watch_bound(
         bound, limit=config["rss_bytes"], wall_seconds=config["wall_seconds"],
         running=(lambda: proc_handle.poll() is None), snapshot=take,
-        measure=disk, stop=terminate, clock=clock, sleep=sleep, interval=interval,
-        attestation=BOUND_ATTESTATION, start=start, heartbeat=heartbeat,
-        attest_exit=attest_natural)
+        measure=_measured, stop=terminate, clock=clock, sleep=sleep,
+        interval=interval, attestation=BOUND_ATTESTATION, start=start,
+        heartbeat=heartbeat, attest_exit=attest_natural)
 
 
 def watch_build(proc_handle, config, *, interval=0.5, margin=1024**3,
-                clock=time.monotonic, sleep=time.sleep, measure=admit_reserve,
+                measure=None, clock=time.monotonic, sleep=time.sleep,
                 stop=None, snapshot=None, heartbeat=None):
     """Launcher-tree guard for builds: no CID, exact process-group teardown."""
     # Founder Intent 018: margin is legacy/ignored; no disk safety gate.
@@ -197,15 +198,15 @@ def watch_build(proc_handle, config, *, interval=0.5, margin=1024**3,
     return watch_bound(
         bound, limit=config["rss_bytes"], wall_seconds=config["wall_seconds"],
         running=(lambda: proc_handle.poll() is None), snapshot=take,
-        measure=(lambda: _disk(config, margin, measure)), stop=terminate,
-        clock=clock, sleep=sleep, interval=interval, rss_fn=build.rss,
+        measure=_measured, stop=terminate, clock=clock, sleep=sleep,
+        interval=interval, rss_fn=build.rss, rss_retry=3,
         heartbeat=heartbeat, start=start)
 
 
-def watch(proc_handle, config, *, interval=1, margin=1024**3,
-          clock=time.monotonic, sleep=time.sleep, measure=admit_reserve,
-          rss=rss_group_bytes, cidfile=None, env=None, stop=None,
-          snapshot=None, mode=None, on_bind=None):
+def watch(proc_handle, config, *, interval=1, margin=1024**3, measure=None,
+          clock=time.monotonic, sleep=time.sleep, rss=rss_group_bytes,
+          cidfile=None, env=None, stop=None, snapshot=None, mode=None,
+          on_bind=None):
     """Legacy sampler for existing callers; bound path for guarded callers."""
     if stop is None:
         stop = config.get("stop")
@@ -213,13 +214,13 @@ def watch(proc_handle, config, *, interval=1, margin=1024**3,
     if bound_cid is not None:
         return watch_pilot(proc_handle, config, cidfile=bound_cid,
                            env=config.get("env", env), interval=interval,
-                           margin=margin, clock=clock, sleep=sleep,
-                           measure=measure, stop=stop, snapshot=snapshot,
+                           margin=margin, measure=measure, clock=clock,
+                           sleep=sleep, stop=stop, snapshot=snapshot,
                            on_bind=on_bind, heartbeat=config.get("heartbeat"))
     if mode == "build" or config.get("guard_mode") == "build":
-        return watch_build(proc_handle, config, interval=interval, margin=margin,
-                           clock=clock, sleep=sleep, measure=measure,
-                           stop=stop, snapshot=snapshot,
+        return watch_build(proc_handle, config, interval=interval,
+                           margin=margin, measure=measure, clock=clock,
+                           sleep=sleep, stop=stop, snapshot=snapshot,
                            heartbeat=config.get("heartbeat"))
     # Founder Intent 018: margin is legacy/ignored; no disk safety gate.
     if interval <= 0 or interval > 1:

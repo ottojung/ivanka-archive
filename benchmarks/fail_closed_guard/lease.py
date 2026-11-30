@@ -14,6 +14,7 @@ keeps a dead controller's lease open so admission still fails closed.
 """
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -101,7 +102,8 @@ def latest(table):
     return result
 
 
-def acquire(root, ident, mode, *, owner=None, cidfile=None, cid=None):
+def acquire(root, ident, mode, *, owner=None, cidfile=None, cid=None,
+            group_bound=False):
     """Durably record ownership before any process or container is spawned.
 
     A caller that already knows the exact CID (the P1 harness binds it before
@@ -118,6 +120,8 @@ def acquire(root, ident, mode, *, owner=None, cidfile=None, cid=None):
              "state": "active", "mode": mode, "cid": cid,
              "cidfile": str(cidfile) if cidfile is not None else None,
              "pid": None, "fingerprint": None, "at_utc": time.time()}
+    if group_bound and mode == "build":
+        event["group_bound"] = True
     append(root, event)
     return event
 
@@ -146,18 +150,29 @@ def bind(root, ident, pid, fingerprint=None, *, owner=None):
 
 
 def bind_group(root, ident, pid, pgid, fingerprint, *, owner=None,
-               plan_sha256=None, graphroot=None, helper=False,
-               baseline_ids=None, base_image=None, base_layers=None,
-               storage_conf_sha256=None):
-    """Bind the exact session leader and process group of a COPY-only build."""
+               mode="copy_overlay", plan_sha256=None, graphroot=None,
+               helper=False, baseline_ids=None, base_image=None,
+               base_layers=None, storage_conf_sha256=None):
+    """Bind the exact session leader and process group of a process-group build."""
     pid, pgid = int(pid), int(pgid)
     if pid <= 0 or pgid != pid or not isinstance(fingerprint, (list, tuple)) \
             or len(fingerprint) < 2:
         raise GuardExceeded("invalid_lease")
+    if mode == "build" and storage_conf_sha256 is not None:
+        if (len(fingerprint) != 3
+                or not isinstance(fingerprint[0], int)
+                or isinstance(fingerprint[0], bool) or fingerprint[0] <= 0
+                or not isinstance(fingerprint[1], int)
+                or isinstance(fingerprint[1], bool) or fingerprint[1] <= 0
+                or not isinstance(fingerprint[2], str) or not fingerprint[2]
+                or not isinstance(graphroot, str) or not graphroot
+                or not isinstance(storage_conf_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", storage_conf_sha256)):
+            raise GuardExceeded("invalid_lease")
     start = acquisition_start(root, ident)
     event = {"schema": SCHEMA, "lease": str(ident),
              "owner": str(owner or ident), "state": "active",
-             "mode": "copy_overlay", "cid": None, "cidfile": None,
+             "mode": mode, "cid": None, "cidfile": None,
              "pid": pid, "pgid": pgid, "fingerprint": list(fingerprint),
              "plan_sha256": plan_sha256, "graphroot": str(graphroot),
              "helper": bool(helper),
@@ -165,6 +180,8 @@ def bind_group(root, ident, pid, pgid, fingerprint, *, owner=None,
              "base_image": base_image, "base_layers": list(base_layers or []),
              "storage_conf_sha256": storage_conf_sha256,
              "at_utc": time.time() if start is None else start}
+    if mode == "build" and storage_conf_sha256 is not None:
+        event["group_bound"] = True
     append(root, event)
     return event
 
@@ -279,14 +296,75 @@ def reconcile(root, env, *, command=None, snapshot=None):
                 blocked.append({"lease": lease_id, "reason": "liveness_unknown",
                                 "detail": str(exc)[:200]})
                 continue
+            # A partial /proc snapshot cannot prove absence for any bound group.
+            if any(record.get("structural_unavailable")
+                   for record in table.values()):
+                blocked.append({"lease": lease_id, "reason": "liveness_unknown",
+                                "detail": "partial snapshot"})
+                continue
             finger = event.get("fingerprint")
             pgid = event.get("pgid")
-            if (not isinstance(finger, (list, tuple)) or len(finger) < 3
-                    or not isinstance(pgid, int) or pgid <= 0
-                    or pgid != event.get("pid")):
+            pid = event.get("pid")
+            if (not isinstance(finger, (list, tuple))
+                    or not isinstance(pgid, int) or isinstance(pgid, bool)
+                    or pgid <= 0 or pgid != pid):
                 blocked.append({"lease": lease_id, "reason": "ambiguous_lease"})
                 continue
-            matches = [pid for pid, record in table.items()
+            # Stable COPY helpers keep the same kernel task across exec, so
+            # their exact bind is the two immutable fields starttime/pid_ns
+            # and has no cmdline_sha. Accept it ONLY with the helper contract:
+            # helper=True, an exact plan digest and a non-empty graphroot.
+            # Any other two-field record remains ambiguous.
+            helper_binding = (
+                event.get("helper") is True and len(finger) == 2
+                and all(isinstance(value, int) and not isinstance(value, bool)
+                        and value > 0 for value in finger)
+                and isinstance(event.get("plan_sha256"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", event["plan_sha256"]) is not None
+                and isinstance(event.get("graphroot"), str)
+                and bool(event["graphroot"]))
+            legacy_binding = (
+                len(finger) >= 3
+                and isinstance(finger[0], int) and not isinstance(finger[0], bool)
+                and isinstance(finger[1], int) and not isinstance(finger[1], bool)
+                and isinstance(finger[2], str) and bool(finger[2]))
+            if not (helper_binding or legacy_binding):
+                blocked.append({"lease": lease_id, "reason": "ambiguous_lease"})
+                continue
+            identity_keys = tuple(finger[:2])
+            if helper_binding:
+                # Same proof as watchdog.group_absence_proven: no unreadable
+                # record, and neither the bound identity nor the bound PGID
+                # remains. A reused PID with a different identity and PGID is
+                # safe absence; identity/PGID reuse is never absence.
+                identity_matches = [pid_value for pid_value, record in table.items()
+                                    if (record.get("starttime"), record.get("pid_ns"))
+                                    == identity_keys]
+                group_matches = [pid_value for pid_value, record in table.items()
+                                 if record.get("pgid") == pgid]
+                if len(identity_matches) > 1:
+                    blocked.append({"lease": lease_id,
+                                    "reason": "ambiguous_identity"})
+                elif identity_matches:
+                    found = identity_matches[0]
+                    if table[found].get("pgid") != pgid:
+                        blocked.append({"lease": lease_id, "pid": found,
+                                        "reason": "identity_lost",
+                                        "detail": "bound helper identity reused in another group"})
+                    else:
+                        blocked.append({"lease": lease_id, "pid": found,
+                                        "pgid": pgid, "reason": "orphan_process_alive"})
+                elif group_matches:
+                    blocked.append({"lease": lease_id, "pgid": pgid,
+                                    "pid": group_matches[0],
+                                    "reason": "orphan_process_alive",
+                                    "detail": "bound helper group member alive"})
+                else:
+                    closed.append({"lease": lease_id, "reason": "proven_absent",
+                                   "owner": _owner_of(event),
+                                   "contract": "stable_helper_two_field"})
+                continue
+            matches = [pid_value for pid_value, record in table.items()
                        if (record.get("starttime"), record.get("pid_ns"),
                            record.get("cmdline_sha")) == tuple(finger)]
             if len(matches) > 1:
@@ -392,15 +470,15 @@ def require_clear(root, env, *, watchdog_path=None,
     if graphroot is not None:
         from . import watchdog_contract
         for worker, event in latest(events(root)).items():
-            if (event.get("state") == "active"
-                    and event.get("mode") not in watchdog_contract.SUPPORTED_MODES):
-                try:
-                    watchdog_contract.require_supported_mode(event.get("mode"))
-                except GuardExceeded as exc:
-                    blocked = [{"lease": worker, "reason": exc.reason,
-                                "detail": "unsupported lease under armed watchdog"}]
-                    raise OrphanLease(
-                        report(blocked, [], watchdog_required=True)) from exc
+            if event.get("state") != "active":
+                continue
+            try:
+                watchdog_contract.require_supported_event(event)
+            except GuardExceeded as exc:
+                blocked = [{"lease": worker, "reason": exc.reason,
+                            "detail": "unsupported lease under armed watchdog"}]
+                raise OrphanLease(
+                    report(blocked, [], watchdog_required=True)) from exc
     if result["blocked"]:
         raise OrphanLease(result)
     return result
