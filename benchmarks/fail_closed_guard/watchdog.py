@@ -156,6 +156,12 @@ def observe_controller(heartbeat_record, table):
     else:
         pid = identity.locate(tuple(finger), table,
                               bound_pid=heartbeat_record["pid"])
+    # Legacy fingerprints locate by identity tick alone. An unrelated process
+    # on the same starttime/namespace tick must never stand in for the bound
+    # controller: that would make a foreign record satisfy live-controller
+    # proof. The heartbeat PID selects the controller; no other PID qualifies.
+    if pid != heartbeat_record["pid"]:
+        raise GuardExceeded("identity_lost")
     return {"pid": pid, "identity": startup.observation(bound, table)}
 
 
@@ -909,7 +915,11 @@ def check_once(root, worker, *, storage_conf, graphroot, env=None,
                 raise
         table = take()
         observations["controller"] = observe_controller(beat, table)
-        controller_live = observations["controller"].get("pid") is not None
+        # An observed Z/X controller is a valid observation, not a live
+        # witness. Apply the same liveness test to the first snapshot as the
+        # fresh finalization proof uses, so a genuinely exited controller
+        # fails closed instead of authorizing a natural exit.
+        controller_live = controller_present(beat, table)
         if bound["state"] == "pending_group":
             if not namespace_ok or not controller_live:
                 raise GuardExceeded("binding_unavailable")

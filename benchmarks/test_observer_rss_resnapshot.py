@@ -8,7 +8,6 @@ never relaxes fail-closed on a persistent gap. A PID reused by an unrelated
 process with different kernel identity AND PGID is safe exact absence, while
 a reuse that keeps the bound identity or PGID is never treated as absence.
 """
-import time
 import unittest
 
 from fail_closed_guard import watchdog
@@ -139,61 +138,6 @@ class ObserverRssResnapshotTest(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "measurement_unavailable")
 
 
-class ReusedLeaderAbsenceTest(unittest.TestCase):
-    """Distinguish safe exact absence from ambiguous PID reuse."""
-
-    def bound(self):
-        return {"state": "bound_group", "pid": 100, "pgid": 100,
-                "fingerprint": (10, 7, "c"), "stable": True,
-                "mode": "copy_overlay"}
-
-    def beat(self):
-        return {"schema": "watchdog-alive", "pid": 4242,
-                "fingerprint": [7, 9], "cid": None}
-
-    def controller(self):
-        return rec(4242, ppid=1, rss=1000, starttime=7, pid_ns=9, pgid=4242)
-
-    def stale(self):
-        return {101: rec(101, ppid=100, rss=None, state="Z", exit_proven=True),
-                4242: self.controller()}
-
-    def observe(self, fresh):
-        return watchdog.verify_bound(
-            self.bound(), {}, self.stale(), controller_live=True,
-            heartbeat_record=self.beat(), resnapshot=lambda: fresh,
-            controller_check=lambda t: watchdog.controller_present(
-                self.beat(), t))
-
-    def test_reused_pid_different_identity_and_pgid_is_safe_absence(self):
-        fresh = {100: rec(100, starttime=999, pid_ns=7, pgid=999, rss=1000),
-                 4242: self.controller()}
-        self.assertTrue(watchdog.group_absent(self.bound(), fresh))
-        observed = self.observe(fresh)
-        self.assertEqual(observed["state"], "natural_exit")
-        self.assertEqual(observed["absence_proof"]["method"],
-                         "process_group_absence_proven")
-
-    def test_reused_pid_same_pgid_is_never_absence(self):
-        fresh = {100: rec(100, starttime=999, pid_ns=7, pgid=100, rss=1000),
-                 4242: self.controller()}
-        self.assertFalse(watchdog.group_absent(self.bound(), fresh))
-        with self.assertRaises(GuardExceeded) as caught:
-            self.observe(fresh)
-        self.assertEqual(caught.exception.reason, "identity_lost")
-
-    def test_bound_identity_still_present_is_never_absence(self):
-        fresh = {100: rec(100, starttime=10, pid_ns=7, pgid=999, rss=1000),
-                 4242: self.controller()}
-        self.assertFalse(watchdog.group_absent(self.bound(), fresh))
-        with self.assertRaises(GuardExceeded) as caught:
-            self.observe(fresh)
-        self.assertEqual(caught.exception.reason, "identity_lost")
-
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_zombie_controller_on_resnapshot_fails_closed(self):
         fresh = {101: rec(101, ppid=100, rss=None, state="Z", exit_proven=True),
                  4242: rec(4242, starttime=7, pid_ns=9, pgid=4242,
@@ -281,3 +225,58 @@ if __name__ == "__main__":
                        resnapshot=snapshot)
         self.assertEqual(caught.exception.reason, "identity_lost")
         self.assertEqual(len(calls), 2)
+
+
+class ReusedLeaderAbsenceTest(unittest.TestCase):
+    """Distinguish safe exact absence from ambiguous PID reuse."""
+
+    def bound(self):
+        return {"state": "bound_group", "pid": 100, "pgid": 100,
+                "fingerprint": (10, 7, "c"), "stable": True,
+                "mode": "copy_overlay"}
+
+    def beat(self):
+        return {"schema": "watchdog-alive", "pid": 4242,
+                "fingerprint": [7, 9], "cid": None}
+
+    def controller(self):
+        return rec(4242, ppid=1, rss=1000, starttime=7, pid_ns=9, pgid=4242)
+
+    def stale(self):
+        return {101: rec(101, ppid=100, rss=None, state="Z", exit_proven=True),
+                4242: self.controller()}
+
+    def observe(self, fresh):
+        return watchdog.verify_bound(
+            self.bound(), {}, self.stale(), controller_live=True,
+            heartbeat_record=self.beat(), resnapshot=lambda: fresh,
+            controller_check=lambda t: watchdog.controller_present(
+                self.beat(), t))
+
+    def test_reused_pid_different_identity_and_pgid_is_safe_absence(self):
+        fresh = {100: rec(100, starttime=999, pid_ns=7, pgid=999, rss=1000),
+                 4242: self.controller()}
+        self.assertTrue(watchdog.group_absent(self.bound(), fresh))
+        observed = self.observe(fresh)
+        self.assertEqual(observed["state"], "natural_exit")
+        self.assertEqual(observed["absence_proof"]["method"],
+                         "process_group_absence_proven")
+
+    def test_reused_pid_same_pgid_is_never_absence(self):
+        fresh = {100: rec(100, starttime=999, pid_ns=7, pgid=100, rss=1000),
+                 4242: self.controller()}
+        self.assertFalse(watchdog.group_absent(self.bound(), fresh))
+        with self.assertRaises(GuardExceeded) as caught:
+            self.observe(fresh)
+        self.assertEqual(caught.exception.reason, "identity_lost")
+
+    def test_bound_identity_still_present_is_never_absence(self):
+        fresh = {100: rec(100, starttime=10, pid_ns=7, pgid=999, rss=1000),
+                 4242: self.controller()}
+        self.assertFalse(watchdog.group_absent(self.bound(), fresh))
+        with self.assertRaises(GuardExceeded) as caught:
+            self.observe(fresh)
+        self.assertEqual(caught.exception.reason, "identity_lost")
+
+if __name__ == "__main__":
+    unittest.main()
