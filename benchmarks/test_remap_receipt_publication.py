@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from assembler_bench import current_publish
 from assembler_bench import remap_cohort_publication as pub
 from assembler_bench import remap_diagnostic as display
 from assembler_bench import remap_pilot_controller as ctl
@@ -73,6 +74,22 @@ class ReceiptDiscoveryTests(unittest.TestCase):
         write_json(path, self.receipt)
         with self.assertRaisesRegex(ValueError, "filename disagrees"):
             pub.load_deliveries(self.root)
+
+    def test_synthetic_receipt_is_joined_to_its_attested_plan(self):
+        synth, _ = make_delivery(
+            self.root / "synthetic", "synthetic", ["H001"], ["measured"])
+        write_json(self.root / "remap/receipts/H001.json",
+                   synth["receipts"][0])
+        write_json(self.root / "remap/attempts/H001/plan.json",
+                   synth["plans"][0])
+        deliveries, files = pub.load_deliveries(self.root)
+        self.assertEqual(set(deliveries), {"real", "synthetic"})
+        self.assertEqual([item["alias"] for item in
+                          deliveries["synthetic"]["receipts"]], ["H001"])
+        self.assertEqual(
+            files["receipt_files"]["H001"],
+            hashlib.sha256((self.root / "remap/receipts/H001.json").read_bytes()
+                           ).hexdigest())
 
 
 class PublicationRegistryTests(unittest.TestCase):
@@ -174,6 +191,88 @@ class GenuineStagedPublicationTests(unittest.TestCase):
         again = pub.publish_remap_receipts(
             site=self.site, root=self.root, registry=self.registry)
         self.assertEqual(again["status"], "unchanged")
+
+
+@unittest.skipUnless(SITE.is_dir() and COORDINATOR_REGISTRY.is_file(),
+                     "staged publication evidence not present")
+class SyntheticStagedPublicationTests(unittest.TestCase):
+    """A synthetic receipt folds into both the synthetic and combined runs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.stage = Path(self.tmp.name)
+        self.site = self.stage / "bench"
+        shutil.copytree(SITE, self.site)
+        self.root = self.stage / "root"
+        self.delivery, _ = make_delivery(
+            self.root / "case", "synthetic", ["H001"], ["measured"])
+        write_json(self.root / "remap/receipts/H001.json",
+                   self.delivery["receipts"][0])
+        write_json(self.root / "remap/attempts/H001/plan.json",
+                   self.delivery["plans"][0])
+        registry = json.loads(COORDINATOR_REGISTRY.read_text())
+        registry["inputs"] = {
+            "synthetic": self.delivery["plans"][0]["inputs"][
+                "canonical_manifest_sha256"]}
+        self.registry = self.stage / "registry.json"
+        self.registry.write_text(
+            json.dumps(registry, sort_keys=True, indent=2) + "\n")
+        self.report_path = self.site / "data" / "runs.json"
+
+    def test_synthetic_publication_is_neutral_monotone_and_valid(self):
+        before_bytes = self.report_path.read_bytes()
+        before = json.loads(before_bytes)
+        evidence_bytes = (self.site / "data/assembler-evidence.json").read_bytes()
+        before_view = pub._digest(pub._decision_view(before))
+        receipt_bytes = (self.root / "remap/receipts/H001.json").read_bytes()
+
+        proof = pub.publish_remap_receipts(
+            site=self.site, root=self.root, registry=self.registry)
+
+        self.assertEqual(proof["status"], "published")
+        self.assertEqual(proof["case_count"], 1)
+        self.assertEqual(proof["cohorts"][0]["cohort"], "synthetic")
+        self.assertEqual(proof["cohorts"][0]["status_counts"],
+                         {"measured": 1})
+        self.assertEqual(proof["qualification_view_digest"], before_view)
+        self.assertEqual(
+            proof["files"]["receipt_files"]["H001"],
+            hashlib.sha256(receipt_bytes).hexdigest())
+
+        after = json.loads(self.report_path.read_bytes())
+        # Neutral: the independent evidence document and qualification view
+        # are byte-for-byte unchanged by the diagnostic fold.
+        self.assertEqual(
+            (self.site / "data/assembler-evidence.json").read_bytes(),
+            evidence_bytes)
+        self.assertEqual(pub._digest(pub._decision_view(after)), before_view)
+        current_publish.monotone(before, after)
+
+        for run in after["runs"]:
+            if run["cohort"] not in ("synthetic", "combined"):
+                continue
+            methods = [item for item in run.get("measurement_deliveries", [])
+                       if item["id"] == runner.TOOL_ID]
+            self.assertEqual(len(methods), 1)
+            self.assertEqual(methods[0]["cohort"], "synthetic")
+            self.assertEqual(methods[0]["reference_panel_sha256"],
+                             runner.PANEL_SHA256)
+            alias = "H001"
+            sample = next((item for item in run["samples"]
+                           if item["alias"] in (alias, "S-" + alias)), None)
+            if sample is not None:
+                self.assertEqual(sample["score"][runner.TOOL_ID], 12.5)
+
+        site_build.validate_public_site(self.site)
+        self.assertFalse((self.site / "data/runs.json.pending").exists())
+        self.assertEqual(
+            (self.root / "remap/receipts/H001.json").read_bytes(),
+            receipt_bytes)
+        again = pub.publish_remap_receipts(
+            site=self.site, root=self.root, registry=self.registry)
+        self.assertEqual(again["status"], "unchanged")
+        self.assertEqual(again["cohorts"][0]["joined_samples"], 0)
 
 
 if __name__ == "__main__":
