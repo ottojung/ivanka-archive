@@ -16,11 +16,11 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from assembler_bench import current_publish
+from assembler_bench import current_publish, site_build
 from assembler_bench import remap_diagnostic as display
+from assembler_bench import remap_guarded_exec as gexec
 from assembler_bench import remap_pilot_controller as ctl
 from assembler_bench import remap_runner as runner
-from assembler_bench import site_build
 
 COHORT_SCHEMA = "ivanka.remap-diagnostic.cohort-publication.v1"
 PUBLICATION_SCHEMA = "ivanka.remap-diagnostic.receipt-publication.v1"
@@ -66,15 +66,19 @@ def _cohort_summary(cohort, run_id, rows, joined):
     }
 
 
-def build_cohort_publication(*, report, registry, deliveries):
+def build_cohort_publication(*, report, registry, deliveries,
+                             per_case_verified=False):
     """Fold terminal remap deliveries into a public report, additively.
 
     ``deliveries`` maps each cohort name to ``{"run_id", "receipts", "plans"}``.
     Receipts must be terminal and digest-valid, and the alias->read-pair mapping
     must come from attested plans rather than from the diagnostic rows. A cohort
     is published under one run identity; redelivering the same rows is a no-op.
-    The returned artifact is a private preparation: the caller still has to
-    authorize any public write.
+    ``per_case_verified`` is reserved for a caller that independently re-derived
+    every single-case manifest from the pinned original read pairs; in that
+    mode the registry input pin is a cohort identity and is not compared to a
+    case digest. The returned artifact is a private preparation: the caller
+    still has to authorize any public write.
     """
     if not isinstance(deliveries, dict) or not deliveries:
         raise ValueError("no remap cohort deliveries supplied")
@@ -112,7 +116,8 @@ def build_cohort_publication(*, report, registry, deliveries):
             mapping = ctl.attested_input_mapping(delivery.get("plans", []))
             ctl.require_independent_attested_mapping(mapping, rows)
             merged, joined = display.merge_diagnostic_report(
-                merged, registry, rows, attested_inputs=mapping)
+                merged, registry, rows, attested_inputs=mapping,
+                per_case_verified=per_case_verified)
             summaries.append(_cohort_summary(cohort, run_id, rows, joined))
             total += len(rows["cases"])
 
@@ -167,6 +172,9 @@ def load_deliveries(root):
             try:
                 plan = json.loads(path.read_bytes())
             except (OSError, ValueError):
+                skipped.append({"path": str(path), "reason": "unreadable_plan"})
+                continue
+            if not isinstance(plan, dict):
                 skipped.append({"path": str(path), "reason": "unreadable_plan"})
                 continue
             if plan.get("schema") != runner.PLAN_SCHEMA:
@@ -258,6 +266,178 @@ def verify_publication_registry(registry):
     return registry
 
 
+def _original_index(manifest):
+    """Alias -> attested record from the pinned original 662-case manifest."""
+    return {case["alias"]: case for case in manifest["cases"]}
+
+
+def verify_original_case_binding(receipt, plan, original_index):
+    """Verify one receipt/plan pair against the pinned original read pairs.
+
+    Returns the recomputed single-case manifest digest. Raises ValueError on a
+    mismatched alias/read pair or per-case digest so the caller can isolate a
+    single bad delivery instead of blocking every authentic case.
+    """
+    if not isinstance(receipt, dict) or not isinstance(plan, dict):
+        raise TypeError("receipt and plan must be objects")
+    alias, cohort = receipt.get("alias"), receipt.get("cohort")
+    if not isinstance(alias, str) or not isinstance(cohort, str):
+        raise TypeError("receipt alias/cohort missing")
+    reference = original_index.get(alias)
+    if reference is None:
+        raise ValueError("case alias absent from original input manifest")
+    if reference["cohort"] != cohort:
+        raise ValueError("case cohort disagrees with original input manifest")
+    reads = reference["read_sha256"]
+    plan_inputs = plan.get("inputs")
+    receipt_inputs = receipt.get("inputs")
+    plan_inputs = plan_inputs if isinstance(plan_inputs, dict) else {}
+    receipt_inputs = receipt_inputs if isinstance(receipt_inputs, dict) else {}
+    if plan.get("alias") != alias or plan.get("cohort") != cohort:
+        raise ValueError("plan alias/cohort disagrees with receipt")
+    if plan_inputs.get("read_sha256") != reads:
+        raise ValueError("plan read pair disagrees with original input manifest")
+    if receipt_inputs.get("read_sha256") != reads:
+        raise ValueError("receipt read pair disagrees with original input manifest")
+    paired = runner.digest(dict(reads))
+    if plan_inputs.get("paired_input_sha256") != paired:
+        raise ValueError("plan paired hash disagrees with attested reads")
+    if receipt_inputs.get("paired_input_sha256") != paired:
+        raise ValueError("receipt paired hash disagrees with attested reads")
+    single = runner.single_case_manifest(alias, reads["R1"], reads["R2"])
+    if plan_inputs.get("canonical_manifest_sha256") != single:
+        raise ValueError("plan per-case manifest digest changed")
+    if receipt_inputs.get("canonical_manifest_sha256") != single:
+        raise ValueError("receipt per-case manifest digest changed")
+    return single
+
+
+def filter_deliveries_against_original(deliveries, manifest):
+    """Drop only cases that fail the pinned original-manifest binding.
+
+    One bad delivery never blocks the others: a skipped case is recorded with
+    a reason and the remaining authentic cases are published unchanged.
+    """
+    index = _original_index(manifest)
+    accepted, skipped, per_case = {}, [], {}
+    for cohort in COHORTS:
+        groups = deliveries.get(cohort, [])
+        if isinstance(groups, dict):
+            groups = [groups]
+        for delivery in groups:
+            run_id = delivery.get("run_id")
+            receipts = delivery.get("receipts", [])
+            plans = delivery.get("plans", [])
+            if len(receipts) != len(plans):
+                skipped.append({"cohort": cohort, "run_id": run_id,
+                                "reason": "receipt_plan_count_mismatch"})
+                continue
+            kept_receipts, kept_plans = [], []
+            for receipt, plan in zip(receipts, plans):
+                alias = receipt.get("alias")
+                try:
+                    single = verify_original_case_binding(receipt, plan, index)
+                except (ValueError, KeyError, TypeError) as exc:
+                    skipped.append({"cohort": cohort, "run_id": run_id,
+                                    "alias": alias, "reason": str(exc)})
+                    continue
+                kept_receipts.append(receipt)
+                kept_plans.append(plan)
+                per_case[alias] = single
+            if kept_receipts:
+                accepted.setdefault(cohort, []).append({
+                    "run_id": run_id,
+                    "receipts": kept_receipts,
+                    "plans": kept_plans,
+                })
+    return accepted, {"skipped": skipped, "per_case_manifests": per_case}
+
+
+def _commit_report(*, site, report_path, before, merged, proof, validate):
+    """Write a validated public report through a pending file and atomic swap."""
+    current_publish.monotone(json.loads(before), merged)
+    payload = (json.dumps(merged, sort_keys=True, indent=2) + "\n").encode()
+    pending = report_path.with_name(report_path.name + ".pending")
+    pending.write_bytes(payload)
+    try:
+        if validate:
+            with tempfile.TemporaryDirectory(
+                    prefix="remap-publication-validate-") as td:
+                staged = Path(td) / "bench"
+                shutil.copytree(site, staged)
+                (staged / "data" / "runs.json.pending").replace(
+                    staged / "data" / "runs.json")
+                site_build.validate_public_site(staged)
+        pending.replace(report_path)
+    finally:
+        if pending.exists():
+            pending.unlink()
+    proof.update({
+        "status": "unchanged" if payload == before else "published",
+        "report_sha256": hashlib.sha256(report_path.read_bytes()).hexdigest(),
+    })
+    return proof
+
+
+def publish_remap_receipts_per_case(*, site, root, registry, validate=True,
+                                    manifest_path=None, manifest_sha256=None):
+    """Production publication path: bind every case to the pinned original.
+
+    Each case's ``canonical_manifest_sha256`` is a single-case digest derived
+    from the independently attested read pair; the registry ``inputs`` value
+    is a cohort identity and is never compared to one case's digest. A case
+    with a mismatched alias/read pair is skipped without blocking the other
+    authentic cases. No receipt, frozen source, image, worker or live site is
+    touched; the caller owns any deployment of the staged site.
+    """
+    site = Path(site)
+    report_path = site / "data" / "runs.json"
+    before = report_path.read_bytes()
+    report = json.loads(before)
+    deliveries, files = load_deliveries(root)
+    proof = {
+        "schema": PUBLICATION_SCHEMA,
+        "status": "noop",
+        "cohorts": [],
+        "case_count": 0,
+        "files": files,
+        "skipped": list(files["skipped"]),
+    }
+    if not deliveries:
+        return proof
+    record = (dict(registry) if isinstance(registry, dict)
+              else json.loads(Path(registry).read_bytes()))
+    verify_publication_registry(record)
+    manifest = (gexec.load_original_input_manifest() if manifest_path is None
+                else gexec.load_original_input_manifest(
+                    manifest_path, expected_sha=manifest_sha256))
+    accepted, binding = filter_deliveries_against_original(deliveries, manifest)
+    proof["skipped"].extend(binding["skipped"])
+    proof["per_case_manifests"] = binding["per_case_manifests"]
+    proof["original_manifest_sha256"] = manifest["manifest_sha256"]
+    proof["cohort_identity_sha256"] = {
+        cohort: record["inputs"][cohort] for cohort in COHORTS
+        if cohort in record.get("inputs", {})}
+    proof["original_cohort_manifest_sha256"] = {
+        "real": manifest["physical_manifest_sha256"],
+        "synthetic": manifest["synthetic_cohort_sha256"],
+    }
+    if not accepted:
+        return proof
+    artifact = build_cohort_publication(
+        report=report, registry=record, deliveries=accepted,
+        per_case_verified=True)
+    proof["cohorts"] = artifact["cohorts"]
+    proof["case_count"] = artifact["case_count"]
+    proof["qualification_view_digest"] = artifact["qualification_view_digest"]
+    proof["registry_sha256"] = _digest(record)
+    if not isinstance(registry, dict):
+        proof["registry_file_sha256"] = _file_digest(registry)
+    _commit_report(site=site, report_path=report_path, before=before,
+                   merged=artifact["report"], proof=proof, validate=validate)
+    return proof
+
+
 def publish_remap_receipts(*, site, root, registry, validate=True):
     """Additively publish canonical remap receipts into a staged site.
 
@@ -285,35 +465,16 @@ def publish_remap_receipts(*, site, root, registry, validate=True):
     verify_publication_registry(record)
     artifact = build_cohort_publication(
         report=report, registry=record, deliveries=deliveries)
-    merged = artifact["report"]
-    current_publish.monotone(report, merged)
-    payload = (json.dumps(merged, sort_keys=True, indent=2) + "\n").encode()
-
-    pending = report_path.with_name(report_path.name + ".pending")
-    pending.write_bytes(payload)
-    try:
-        if validate:
-            with tempfile.TemporaryDirectory(
-                    prefix="remap-publication-validate-") as td:
-                staged = Path(td) / "bench"
-                shutil.copytree(site, staged)
-                (staged / "data" / "runs.json.pending").replace(
-                    staged / "data" / "runs.json")
-                site_build.validate_public_site(staged)
-        pending.replace(report_path)
-    finally:
-        if pending.exists():
-            pending.unlink()
     proof.update({
-        "status": "unchanged" if payload == before else "published",
         "cohorts": artifact["cohorts"],
         "case_count": artifact["case_count"],
         "qualification_view_digest": artifact["qualification_view_digest"],
-        "report_sha256": hashlib.sha256(report_path.read_bytes()).hexdigest(),
         "registry_sha256": _digest(record),
     })
     if not isinstance(registry, dict):
         proof["registry_file_sha256"] = _file_digest(registry)
+    _commit_report(site=site, report_path=report_path, before=before,
+                   merged=artifact["report"], proof=proof, validate=validate)
     return proof
 
 
@@ -327,10 +488,15 @@ def main(argv=None):
                         help="coordinator publication registry")
     parser.add_argument("--no-validate", action="store_true",
                         help=argparse.SUPPRESS)
+    parser.add_argument("--original-manifest", type=Path,
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--original-manifest-sha", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    proof = publish_remap_receipts(
+    proof = publish_remap_receipts_per_case(
         site=args.site, root=args.root, registry=args.registry,
-        validate=not args.no_validate)
+        validate=not args.no_validate,
+        manifest_path=args.original_manifest,
+        manifest_sha256=args.original_manifest_sha)
     print("REMAP_PUBLICATION_PROOF " + json.dumps(proof, sort_keys=True))
     return 0
 

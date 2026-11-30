@@ -11,16 +11,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from assembler_bench import current_publish
+from assembler_bench import current_publish, site_build
 from assembler_bench import remap_cohort_publication as pub
 from assembler_bench import remap_diagnostic as display
+from assembler_bench import remap_guarded_exec as gexec
 from assembler_bench import remap_pilot_controller as ctl
 from assembler_bench import remap_runner as runner
-from assembler_bench import site_build
 
 from benchmarks.test_remap_cohort_publication import (
-    make_cases, make_delivery, make_registry, make_report as make_public_report,
-    measured_receipt)
+    make_cases,
+    make_delivery,
+    make_registry,
+    measured_receipt,
+)
+from benchmarks.test_remap_cohort_publication import make_report as make_public_report
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site" / "bench"
@@ -90,7 +94,7 @@ class ReceiptDiscoveryTests(unittest.TestCase):
     def test_receipt_filename_mismatch_is_skipped(self):
         path = self.root / "remap/receipts/R002.json"
         write_json(path, self.receipt)
-        deliveries, files = pub.load_deliveries(self.root)
+        _deliveries, files = pub.load_deliveries(self.root)
         self.assertIn("R001", files["receipt_files"])
         self.assertTrue(any(item["reason"] == "alias_filename_mismatch"
                             for item in files["skipped"]))
@@ -461,14 +465,207 @@ class IncrementalDistinctRunPublicationTests(unittest.TestCase):
                     r001_digest = digest
                     self.assertEqual(r001["score"][runner.TOOL_ID], 12.5)
                 else:
-                    self.assertEqual(digest, r001_digest,
-                                     "R001 changed at incremental step %s" % step)
+                    self.assertEqual(
+                        digest, r001_digest,
+                        f"R001 changed at incremental step {step}")
             real_run = next(r for r in merged["runs"] if r["cohort"] == "real")
             self.assertEqual(real_run["samples"][0]["score"][runner.TOOL_ID], 12.5)
             self.assertEqual(real_run["samples"][1]["score"][runner.TOOL_ID], 12.5)
             self.assertEqual(real_run["samples"][2]["score"][runner.TOOL_ID], 12.5)
             synth_run = next(r for r in merged["runs"] if r["cohort"] == "synthetic")
             self.assertEqual(synth_run["samples"][0]["score"][runner.TOOL_ID], 12.5)
+
+
+class PerCaseManifestPublicationTests(unittest.TestCase):
+    """Production publication binds each case to the pinned original manifest."""
+
+    def make_manifest(self, root, records):
+        cases = []
+        for rec in records:
+            px = "PX-" + ("R" if rec["alias"].startswith("R") else "H") + rec["alias"][1:]
+            cases.append({
+                "alias": px,
+                "cohort": "physical" if rec["cohort"] == "real" else "synthetic",
+                "reads": {
+                    "R1": {"sha256": rec["r1"], "source_verified": True, "bytes": 1},
+                    "R2": {"sha256": rec["r2"], "source_verified": True, "bytes": 1},
+                },
+            })
+        for index in range(len([c for c in cases if c["cohort"] == "physical"]), 198):
+            alias = f"PX-R{index + 1:03d}"
+            if any(c["alias"] == alias for c in cases):
+                continue
+            cases.append({
+                "alias": alias, "cohort": "physical",
+                "reads": {"R1": {"sha256": "1" * 64, "source_verified": True, "bytes": 1},
+                          "R2": {"sha256": "2" * 64, "source_verified": True, "bytes": 1}},
+            })
+        for index in range(len([c for c in cases if c["cohort"] == "synthetic"]), 464):
+            alias = f"PX-H{index + 1:03d}"
+            if any(c["alias"] == alias for c in cases):
+                continue
+            cases.append({
+                "alias": alias, "cohort": "synthetic",
+                "reads": {"R1": {"sha256": "3" * 64, "source_verified": True, "bytes": 1},
+                          "R2": {"sha256": "4" * 64, "source_verified": True, "bytes": 1}},
+            })
+        doc = {
+            "schema": gexec.MANIFEST_SCHEMA,
+            "counts": dict(gexec.EXPECTED_COUNTS),
+            "errors": [], "truth_opened": False,
+            "physical_manifest_sha256": "a" * 64,
+            "synthetic_cohort_sha256": "b" * 64,
+            "cases": cases,
+        }
+        raw = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+        path = root / "readback.json"
+        path.write_bytes(raw)
+        return path, hashlib.sha256(raw).hexdigest()
+
+    def plan_receipt(self, root, alias, cohort, r1, r2):
+        reads = root / "reads" / alias
+        reads.mkdir(parents=True, exist_ok=True)
+        payloads = {f"{alias}_R1.fastq.gz": f"@{alias}/1\nACGT\n+\nIIII\n".encode(),
+                    f"{alias}_R2.fastq.gz": f"@{alias}/2\nACGT\n+\nIIII\n".encode()}
+        for name, payload in payloads.items():
+            (reads / name).write_bytes(payload)
+        r1 = hashlib.sha256(payloads[f"{alias}_R1.fastq.gz"]).hexdigest()
+        r2 = hashlib.sha256(payloads[f"{alias}_R2.fastq.gz"]).hexdigest()
+        case = runner.Case(
+            alias=alias, cohort=cohort, r1_sha256=r1, r2_sha256=r2,
+            reads_dir=str(reads), attempt_dir=str(root / "att" / alias),
+            timer=str(root / "timer.py"), cidfile=str(root / "att" / alias / "cid"),
+            storage_root=str(root / "store"), runroot=str(root / "run"),
+            name=f"podman-name-remap-{alias}-test",
+            r1_name=f"{alias}_R1.fastq.gz",
+            r2_name=f"{alias}_R2.fastq.gz")
+        (root / "att" / alias).mkdir(parents=True, exist_ok=True)
+        (root / "timer.py").write_text("# timer\n")
+        manifest = runner.input_manifest([case])
+        plan = runner.plan_case(case, manifest, stamp="20261130T000000Z",
+                                token=f"tok-{alias.lower()}")
+        receipt = measured_receipt(plan)
+        return plan, receipt, r1, r2
+
+    def make_registry(self, real_id, synth_id):
+        reg = make_registry({"real": {"plans": [{"inputs": {"canonical_manifest_sha256": real_id}}]}})
+        reg["inputs"] = {"real": real_id, "synthetic": synth_id}
+        reg["guard"].pop("minimum_free_bytes", None)
+        return reg
+
+    def test_distinct_single_case_digests_isolated_bad_delivery_immutable_score(self):
+        with tempfile.TemporaryDirectory(prefix="remap-percase-") as td:
+            root = Path(td)
+            seed = [
+                {"alias": "R001", "cohort": "real"},
+                {"alias": "R002", "cohort": "real"},
+                {"alias": "H001", "cohort": "synthetic"},
+            ]
+            plans, receipts, records = {}, {}, []
+            for rec in seed:
+                plan, receipt, r1, r2 = self.plan_receipt(
+                    root, rec["alias"], rec["cohort"], None, None)
+                plans[rec["alias"]] = plan
+                receipts[rec["alias"]] = receipt
+                records.append({"alias": rec["alias"], "cohort": rec["cohort"],
+                                "r1": r1, "r2": r2})
+            manifest_path, manifest_sha = self.make_manifest(root, records)
+            # Distinct per-case digests and distinct from cohort identities.
+            r1m = receipts["R001"]["inputs"]["canonical_manifest_sha256"]
+            r2m = receipts["R002"]["inputs"]["canonical_manifest_sha256"]
+            h1m = receipts["H001"]["inputs"]["canonical_manifest_sha256"]
+            self.assertNotEqual(r1m, r2m)
+            self.assertNotEqual(r1m, "a" * 64)
+            self.assertNotEqual(h1m, "b" * 64)
+            # One bad delivery: mismatched alias/read pair (R002 receipt claims R001 reads).
+            bad_receipt = copy.deepcopy(receipts["R002"])
+            bad_receipt["inputs"]["read_sha256"] = copy.deepcopy(
+                receipts["R001"]["inputs"]["read_sha256"])
+            bad_receipt["inputs"]["paired_input_sha256"] = receipts["R001"]["inputs"]["paired_input_sha256"]
+            # Keep receipt self-consistent digest for a plausible bad delivery.
+            bad_receipt.pop("receipt_sha256", None)
+            bad_receipt["receipt_sha256"] = runner.digest(bad_receipt)
+            # Malformed non-object plan should also be isolated.
+            malformed_plan = ["not", "an", "object"]
+
+            for alias, rec in [("R001", receipts["R001"]), ("R002", bad_receipt),
+                               ("H001", receipts["H001"])]:
+                write_json(root / "remap/receipts" / f"{alias}.json", rec)
+            write_json(root / "remap/attempts/R001/plan.json", plans["R001"])
+            write_json(root / "remap/attempts/R002/plan.json", malformed_plan)
+            write_json(root / "remap/attempts/H001/plan.json", plans["H001"])
+
+            site = root / "site" / "bench"
+            (site / "data").mkdir(parents=True)
+            report = {
+                "schema": "ivanka.assembler-bench.public.v1", "title": "fixture",
+                "psi": {"alignment": [{"r": 0.0, "value": 1.0}]},
+                "runs": [
+                    {"id": "real", "cohort": "real", "tools": ["iva", runner.TOOL_ID],
+                     "roster": [{"id": runner.TOOL_ID, "label": display.LABEL}],
+                     "tool_labels": {"iva": "IVA", runner.TOOL_ID: display.LABEL},
+                     "images": {"iva": "sha256:" + "0" * 64, runner.TOOL_ID: runner.IMAGE_ID},
+                     "expected_sample_count": 2, "sample_count": 2,
+                     "samples": [
+                         {"alias": "R001", "score": {"iva": 1.0}, "seconds": {"iva": 1.0},
+                          "diagnostics": {}, "failures": [], "outcome": "success"},
+                         {"alias": "R002", "score": {"iva": 2.0}, "seconds": {"iva": 2.0},
+                          "diagnostics": {}, "failures": [], "outcome": "success"},
+                     ], "dominance_matrix": {}},
+                    {"id": "synthetic", "cohort": "synthetic", "tools": ["iva", runner.TOOL_ID],
+                     "roster": [{"id": runner.TOOL_ID, "label": display.LABEL}],
+                     "tool_labels": {"iva": "IVA", runner.TOOL_ID: display.LABEL},
+                     "images": {"iva": "sha256:" + "0" * 64, runner.TOOL_ID: runner.IMAGE_ID},
+                     "expected_sample_count": 1, "sample_count": 1,
+                     "samples": [
+                         {"alias": "H001", "score": {"iva": 3.0}, "seconds": {"iva": 3.0},
+                          "diagnostics": {}, "failures": [], "outcome": "success"},
+                     ], "dominance_matrix": {}},
+                ],
+            }
+            (site / "data/runs.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
+            score_before = {"iva": 1.0}
+
+            registry = self.make_registry("c0" * 32, "c1" * 32)
+            proof = pub.publish_remap_receipts_per_case(
+                site=site, root=root, registry=registry,
+                manifest_path=manifest_path, manifest_sha256=manifest_sha,
+                validate=False)
+            self.assertIn(proof["status"], ("published", "unchanged"))
+            self.assertEqual(proof["case_count"], 2)
+            reasons = [s.get("reason") for s in proof["skipped"]]
+            self.assertTrue(any(r in ("missing_plan", "unreadable_plan") for r in reasons))
+
+            report = json.loads((site / "data/runs.json").read_bytes())
+            real = next(r for r in report["runs"] if r["cohort"] == "real")
+            synth = next(r for r in report["runs"] if r["cohort"] == "synthetic")
+            r001 = next(s for s in real["samples"] if s["alias"] == "R001")
+            self.assertEqual(r001["score"][runner.TOOL_ID], 12.5)
+            if score_before is not None:
+                self.assertEqual({k: v for k, v in score_before.items() if k != runner.TOOL_ID},
+                                 {k: v for k, v in r001["score"].items() if k != runner.TOOL_ID})
+            self.assertNotIn(runner.TOOL_ID, next(s for s in real["samples"] if s["alias"] == "R002").get("score", {}))
+            h001 = next(s for s in synth["samples"] if s["alias"] in ("H001", "S-H001"))
+            self.assertEqual(h001["score"][runner.TOOL_ID], 12.5)
+            self.assertEqual(proof["per_case_manifests"]["R001"], r1m)
+            self.assertEqual(proof["per_case_manifests"]["H001"], h1m)
+            self.assertEqual(proof["original_manifest_sha256"], manifest_sha)
+
+    def test_mismatched_alias_read_pair_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="remap-badpair-") as td:
+            root = Path(td)
+            plan, receipt, r1, r2 = self.plan_receipt(root, "R001", "real", None, None)
+            manifest_path, manifest_sha = self.make_manifest(
+                root, [{"alias": "R001", "cohort": "real", "r1": r1, "r2": r2}])
+            bad = copy.deepcopy(receipt)
+            bad["inputs"]["read_sha256"]["R1"] = "ff" * 32
+            bad.pop("receipt_sha256", None)
+            bad["receipt_sha256"] = runner.digest(bad)
+            manifest = gexec.load_original_input_manifest(
+                manifest_path, expected_sha=manifest_sha)
+            index = {c["alias"]: c for c in manifest["cases"]}
+            with self.assertRaises(ValueError):
+                pub.verify_original_case_binding(bad, plan, index)
 
 
 if __name__ == "__main__":

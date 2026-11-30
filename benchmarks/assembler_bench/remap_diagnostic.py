@@ -185,7 +185,7 @@ def validate_rows(rows):
         raise ValueError("remap rows lack a canonical cohort")
     cases = rows.get("cases")
     if not isinstance(cases, list):
-        raise ValueError("remap rows lack a case list")
+        raise TypeError("remap rows lack a case list")
     aliases = set()
     for case in cases:
         if not isinstance(case, dict) or FORBIDDEN_INPUT_KEYS & set(case):
@@ -214,7 +214,7 @@ def validate_rows(rows):
             raise ValueError("remap case is not bound to its original read pair")
         diagnostics = case.get("diagnostics", {})
         if not isinstance(diagnostics, dict):
-            raise ValueError("remap diagnostics must be a metric mapping")
+            raise TypeError("remap diagnostics must be a metric mapping")
         unavailable = case.get("unavailable", [])
         if not isinstance(unavailable, list) or any(
                 not isinstance(key, str) for key in unavailable):
@@ -477,7 +477,7 @@ def _normalize_attested_inputs(attested_inputs, cohort):
     index = {}
     for record in records:
         if not isinstance(record, dict):
-            raise ValueError("remap attested input record must be an object")
+            raise TypeError("remap attested input record must be an object")
         alias = record.get("alias") or record.get("canonical_alias")
         if not isinstance(alias, str) or not ALIAS.fullmatch(alias):
             raise ValueError("remap attested input lacks a canonical alias")
@@ -507,14 +507,21 @@ def _normalize_attested_inputs(attested_inputs, cohort):
     return index
 
 
-def _assert_case_binding(case, rows, registry, attested):
+def _assert_case_binding(case, rows, registry, attested, *,
+                         per_case_verified=False):
     alias = case["alias"]
     cohort = rows["cohort"]
     if _alias_cohort(alias) != cohort:
         raise ValueError("remap case alias does not match row cohort")
     expected_panel = registry["reference_panel_sha256"]
     expected_manifest = registry["inputs"][cohort]
-    if case["canonical_manifest_sha256"] != expected_manifest:
+    # A per-case manifest digest is not a cohort identity. The legacy caller
+    # binds one cohort-wide digest to every row; the production publication
+    # path instead re-derives each single-case digest from the pinned original
+    # read pairs (see remap_cohort_publication), where the registry value is a
+    # cohort identity and must not be compared to one case's digest.
+    if (not per_case_verified
+            and case["canonical_manifest_sha256"] != expected_manifest):
         raise ValueError("remap case uses a different cohort manifest")
     if case["reference_panel_sha256"] != expected_panel:
         raise ValueError("remap case uses a different reference panel")
@@ -546,13 +553,18 @@ def _rows_digest(rows):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
+def merge_diagnostic_report(report, registry, rows, attested_inputs=None, *,
+                            per_case_verified=False):
     """Return an augmented copy of a public report for diagnostic display.
 
     Callers must opt in through the registry. ``attested_inputs`` must be an
     independently attested alias->read-pair/manifest mapping; rows are joined
-    only when they match that mapping exactly. The frozen input document, its
-    PSI certificate and every private gate input remain untouched.
+    only when they match that mapping exactly. ``per_case_verified`` is set
+    only by a caller that has already re-derived each single-case manifest
+    from the pinned original 662-case manifest; in that mode the registry
+    input pin is a cohort identity, not a per-case digest. The frozen input
+    document, its PSI certificate and every private gate input remain
+    untouched.
     """
     validate_registry(registry)
     if not registry["enabled"]:
@@ -623,7 +635,9 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
             # cohort manifest must fail closed, never be treated as a harmless
             # no-op under the same run identity.
             for case in applicable:
-                _assert_case_binding(case, rows, registry, attested)
+                _assert_case_binding(
+                    case, rows, registry, attested,
+                    per_case_verified=per_case_verified)
                 sample = index.get(case["alias"])
                 if sample is None:
                     continue
@@ -652,7 +666,9 @@ def merge_diagnostic_report(report, registry, rows, attested_inputs=None):
                 "reference_panel_sha256": registry["reference_panel_sha256"],
             })
         for case in applicable:
-            _assert_case_binding(case, rows, registry, attested)
+            _assert_case_binding(
+                case, rows, registry, attested,
+                per_case_verified=per_case_verified)
             sample = index.get(case["alias"])
             if sample is None:
                 continue

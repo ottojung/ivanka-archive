@@ -30,8 +30,14 @@ from pathlib import Path
 
 from . import guarded_canary_launcher as launcher
 from .px_ram_semantics import (
-    COMPARABLE_KEY, COMPARABLE_METHOD, COMPARABLE_METHOD_VERSION,
-    COMPARABLE_SCOPE, METHOD_KEY, SCOPE_KEY, UNAVAILABLE_KEY, VERSION_KEY,
+    COMPARABLE_KEY,
+    COMPARABLE_METHOD,
+    COMPARABLE_METHOD_VERSION,
+    COMPARABLE_SCOPE,
+    METHOD_KEY,
+    SCOPE_KEY,
+    UNAVAILABLE_KEY,
+    VERSION_KEY,
 )
 
 # The only string diagnostics accepted by the display boundary are the
@@ -138,6 +144,20 @@ def input_manifest(cases) -> str:
     if not entries or len({item[0] for item in entries}) != len(entries):
         raise ValueError("remap input manifest has no unique cases")
     return digest(sorted(entries))
+
+
+def single_case_manifest(alias, r1_sha256, r2_sha256) -> str:
+    """Per-case input digest; equal to ``input_manifest([case])``.
+
+    A case attempt is bound to its own read pair, not to a whole cohort. This
+    digest is deliberately distinct from a cohort identity pin: many per-case
+    digests belong to one cohort, and none of them equals the cohort manifest.
+    """
+    if not ALIAS.fullmatch(alias):
+        raise ValueError("invalid remap case identity")
+    if not SHA64.fullmatch(r1_sha256) or not SHA64.fullmatch(r2_sha256):
+        raise ValueError("remap case is not bound to hashed original reads")
+    return digest([(alias, r1_sha256, r2_sha256)])
 
 
 def read_pair(case: Case) -> dict:
@@ -276,7 +296,7 @@ def validate_whole_container_observation(resource: dict, *, guard: dict) -> dict
     unfinished observations are never promoted to the comparable RAM metric.
     """
     if not isinstance(resource, dict):
-        raise ValueError("resource observation must be a record")
+        raise TypeError("resource observation must be a record")
     method = resource.get(METHOD_KEY)
     version = resource.get(VERSION_KEY)
     scope = resource.get(SCOPE_KEY)
@@ -318,7 +338,7 @@ def attested_ram(resource: dict) -> dict:
     }
     try:
         valid = validate_whole_container_observation(resource, guard=GUARD)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return diagnostics
     diagnostics[COMPARABLE_KEY] = round(valid["peak_rss_bytes"] / 1048576, 6)
     diagnostics.pop(UNAVAILABLE_KEY, None)
@@ -392,7 +412,7 @@ def build_receipt(plan: dict, *, status: str, diagnostics: dict | None = None,
         "invocation": INVOCATION,
         "argv_sha256": plan["argv_sha256"],
         "guard_bounds": dict(GUARD),
-        "guard_receipt": dict((resource_record.get("guard_receipt") or {})),
+        "guard_receipt": dict(resource_record.get("guard_receipt") or {}),
         "source": dict(plan["source"]),
         "image": dict(plan["image"]),
         "reference": dict(plan["reference"]),
