@@ -26,9 +26,11 @@ fn bounded_left_reverse_complement_matches_full_contig() {
         reads_seq.push(b"N".repeat(180));
         reads_seq.push(b"N".repeat(180));
         let max_read_len = reads_seq.iter().map(Vec::len).max().unwrap();
+        let quals = reads_seq.iter().map(|s| vec![b'I'; s.len()]).collect();
         let reads = Reads {
             index: build_index(&reads_seq),
             seqs: reads_seq,
+            quals,
             max_read_len,
             seed_counts: Default::default(),
             overhang_cache: Default::default(),

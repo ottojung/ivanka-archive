@@ -8,8 +8,10 @@ fn stable_suffix_overhangs_ignore_left_prepend() {
     read.extend_from_slice(b"AG");
     let max_read_len = read.len();
     let index = build_index(&[read.clone()]);
+    let seqs = vec![read];
     let reads = Reads {
-        seqs: vec![read],
+        seqs: seqs.clone(),
+        quals: seqs.iter().map(|s| vec![b'I'; s.len()]).collect(),
         index,
         seed_counts: HashMap::new(),
         max_read_len,
