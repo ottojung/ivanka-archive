@@ -1,7 +1,8 @@
 use super::{placement::Index, Reads};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-// Deduplicate the original sequence pair, including its reverse orientation.
+// Deduplicate by both canonical read sequences, regardless of mate order.
+// OR valid observed placement masks so orientation duplicates vote only once.
 // Only complete uniquely placed mates can set a candidate bit.
 pub(super) fn masks(contigs: &[Vec<u8>], reads: &Reads, eligible: &[bool]) -> Vec<u16> {
     let indexes: Vec<_> = contigs
@@ -9,21 +10,18 @@ pub(super) fn masks(contigs: &[Vec<u8>], reads: &Reads, eligible: &[bool]) -> Ve
         .zip(eligible)
         .map(|(s, &yes)| yes.then(|| Index::new(s)))
         .collect();
-    let mut distinct = HashSet::new();
-    let mut masks = Vec::new();
+    let mut distinct = HashMap::new();
     for pair in reads.seqs.as_chunks::<4>().0.iter().take(80_000) {
-        let identity =
-            (pair[0].as_slice(), pair[2].as_slice()).min((pair[3].as_slice(), pair[1].as_slice()));
-        if !distinct.insert(identity) {
-            continue;
-        }
+        let a = pair[0].as_slice().min(pair[1].as_slice());
+        let b = pair[2].as_slice().min(pair[3].as_slice());
+        let identity = (a.min(b), a.max(b));
         let mut mask = 0u16;
         for (i, index) in indexes.iter().enumerate() {
             if index.as_ref().is_some_and(|idx| idx.paired(pair)) {
                 mask |= 1 << i;
             }
         }
-        masks.push(mask);
+        *distinct.entry(identity).or_insert(0u16) |= mask;
     }
-    masks
+    distinct.into_values().collect()
 }

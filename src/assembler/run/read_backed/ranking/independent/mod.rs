@@ -1,6 +1,8 @@
-//! Add only independently explained original molecules; preserve primary output.
+//! Add only independently explained original sequence pairs; preserve primary output.
 mod choice;
 mod evidence;
+#[cfg(test)]
+mod identity_tests;
 mod placement;
 #[cfg(test)]
 mod tests;
