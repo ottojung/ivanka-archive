@@ -1,4 +1,7 @@
+mod independent;
 use super::scoring::Statistics;
+use super::{encode, rolling_canonical_kmers, Entry, Reads, K};
+pub(super) use independent::append as append_independent;
 use std::cmp::Ordering;
 
 /// Read-covered breadth squared, weighted by supporting original fragments.
