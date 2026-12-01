@@ -1,4 +1,4 @@
-use super::{canonical, keep_indices, rc};
+use super::{canonical, keep_indices, omitted, rc};
 
 #[test]
 fn reverse_complemented_sequences_share_the_same_exact_key() {
@@ -26,6 +26,7 @@ fn remove_exact_seed_copies_but_retain_distinct_native_haplotypes() {
     .unwrap();
     let contigs = vec![seed.to_vec(), distinct.to_vec(), rc(seed)];
     let kept = keep_indices(&contigs, path.to_str().unwrap()).unwrap();
+    assert_eq!(omitted(&contigs, path.to_str().unwrap()).unwrap(), 2);
     std::fs::remove_file(path).unwrap();
     assert_eq!(
         kept,

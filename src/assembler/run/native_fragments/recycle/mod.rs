@@ -1,11 +1,12 @@
-use super::{additive, extension, rc, represent, rolling_canonical_kmers, Reads};
+use super::{additive, extension, rc, represent, rolling_canonical_kmers, support, Reads};
 use std::collections::HashSet;
 
 mod choose;
+pub(super) mod refill;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use super::tests::sequence;
+use super::tests::{reads, sequence};
 
 /// Preserve the E result. Reuse capacity only if one verified, intact
 /// observation contains two nonprotected slots in the same orientation.

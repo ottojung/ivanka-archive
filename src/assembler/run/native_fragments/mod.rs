@@ -21,8 +21,12 @@ pub(super) fn retain_seeded(
     supplied: Option<&str>,
     protected: usize,
 ) -> std::io::Result<()> {
-    if supplied.is_some() {
+    if let Some(path) = supplied {
         retain(contigs, reads, limit, supplied, protected)?;
+        if contigs.len() == limit && !reads.seqs.is_empty() {
+            let omitted = super::seed_duplicates::omitted(contigs, path)?;
+            recycle::refill::verified(contigs, reads, path, omitted)?;
+        }
     }
     Ok(())
 }
