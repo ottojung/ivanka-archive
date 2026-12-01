@@ -1,7 +1,15 @@
-//! Candidate 31-mer occurrences, retaining both sequence orientations.
+//! Candidate 31-mer occurrences, indexed by orientation-independent identity.
 mod build;
-use super::K;
+#[cfg(test)]
+mod tests;
+use super::{rolling_canonical_kmers, K};
 use std::collections::HashMap;
-pub(super) type Key = [u8; K];
-pub(super) type Hits = HashMap<Key, Vec<(usize, usize)>>;
+pub(super) type Hits = HashMap<u64, Vec<(usize, usize)>>;
 pub(super) use build::build;
+
+pub(super) fn key(window: &[u8]) -> Option<u64> {
+    if window.len() != K {
+        return None;
+    }
+    rolling_canonical_kmers(window).next()
+}

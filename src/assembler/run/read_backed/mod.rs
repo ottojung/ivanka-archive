@@ -10,7 +10,7 @@ mod tests;
 mod tiling;
 mod trimming;
 
-use super::{encode, rc, Reads, K};
+use super::{encode, rc, rolling_canonical_kmers, Reads, K};
 use std::io;
 
 type Entry = (String, Vec<u8>);
