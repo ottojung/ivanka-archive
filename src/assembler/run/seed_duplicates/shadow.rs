@@ -32,6 +32,10 @@ pub(super) fn low_abundance(seq: &[u8], seeds: &[Vec<u8>], counts: &HashMap<u64,
     let [seed] = seeds else {
         return multi::unique_rare(seq, seeds, counts);
     };
+    rare_against(seq, seed, counts)
+}
+
+pub(super) fn rare_against(seq: &[u8], seed: &[u8], counts: &HashMap<u64, u32>) -> bool {
     let reverse = rc(seq);
     let matches: Vec<_> = [seq, reverse.as_slice()]
         .into_iter()
