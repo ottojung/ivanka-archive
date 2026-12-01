@@ -13,8 +13,8 @@ pub(super) fn best(masks: &[u16], eligible: &[bool], old: [usize; 2]) -> Option<
         if !eligible[i] {
             continue;
         }
-        for j in i + 1..eligible.len() {
-            if !eligible[j] {
+        for (j, &ok) in eligible.iter().enumerate().skip(i + 1) {
+            if !ok {
                 continue;
             }
             let (a, b) = (1u16 << i, 1u16 << j);
