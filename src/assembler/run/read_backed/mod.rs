@@ -26,9 +26,13 @@ pub(super) fn write(path: &str, contigs: &[Vec<u8>], reads: &Reads) -> io::Resul
     let hits = index::build(contigs);
     let statistics = scoring::count(contigs, reads, &hits);
     let chosen = ranking::best(contigs, &statistics);
-    selection(contigs.len(), chosen, &statistics);
-    let mut selected = output::component(contigs, reads, &statistics, chosen);
-    for candidate in ranking::additional(contigs, &statistics, chosen) {
+    let mut choices = vec![chosen];
+    choices.extend(ranking::additional(contigs, &statistics, chosen));
+    if let Some(improved) = ranking::exact_pairs::improve(contigs, reads, &statistics, &choices) {
+        choices = improved;
+    }
+    let mut selected = Vec::new();
+    for candidate in choices {
         selection(contigs.len(), candidate, &statistics);
         selected.extend(output::component(contigs, reads, &statistics, candidate));
     }

@@ -1,10 +1,11 @@
 mod balanced;
+pub(super) mod exact_pairs;
 mod independent;
 mod junction;
 mod private;
 mod retained;
 mod spans;
-use super::{scoring::Statistics, K};
+use super::{encode, scoring::Statistics, Reads, K};
 pub(super) use independent::additional;
 pub(super) use junction::junction;
 use std::cmp::Ordering;
