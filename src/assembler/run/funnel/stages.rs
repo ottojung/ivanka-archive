@@ -14,7 +14,7 @@ pub(super) fn hash(data: &[u8]) -> String {
 }
 
 /// Emit a whole candidate set with its read-support counts.
-pub(super) fn emit_all(
+pub(in super::super) fn emit_all(
     out: &str,
     stage: &str,
     contigs: &[Vec<u8>],
@@ -29,7 +29,7 @@ pub(super) fn emit_all(
 }
 
 /// Emit one already-selected candidate by index.
-pub(super) fn emit_one(
+pub(in super::super) fn emit_one(
     out: &str,
     stage: &str,
     contigs: &[Vec<u8>],
@@ -44,7 +44,7 @@ pub(super) fn emit_one(
 }
 
 /// Emit final selected components; they carry no independent support count.
-pub(super) fn emit_selected(
+pub(in super::super) fn emit_selected(
     out: &str,
     stage: &str,
     selected: &[(String, Vec<u8>)],
