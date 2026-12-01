@@ -23,7 +23,7 @@ pub(super) fn write(
         protected: protected_seed_count,
         rescue,
     } = prepared;
-    let (mut contigs, audit) = if audit_path.is_some() {
+    let (mut contigs, audit) = if audit_path.is_some() || standard {
         select_supported_contigs_with_kmers(
             contigs,
             supporting_counts,
