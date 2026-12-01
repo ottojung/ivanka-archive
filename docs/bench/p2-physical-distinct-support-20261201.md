@@ -155,3 +155,42 @@ sequences as assembly input. No physical reruns or P0 reopening.
 
 Private evidence: /workspace/p2-distinct-deficit-stage-union-20261201T2033Z/audit.json
 SHA256 e172e53574b0111c36a0c6efea9942775a2a70a7357dd50f7cb748f26350289f.
+
+## Whole-read-contained windows, 21:05 UTC
+
+Positive exact coverage at each of 31 adjacent positions does not prove
+that a single full-length exactly matched read spans those positions.
+For example two adjacent, nonoverlapping exact placements can give
+positive base coverage on both sides of a join without witnessing any
+31-mer crossing it. Therefore the earlier distinct-key calculation is
+a positive-base-window diagnostic, not necessarily a directly witnessed
+window count.
+
+The same 48 preselected adverse alpha.7 cases and the same selected
+rival per case were independently reanalysed using the pinned frozen
+exact-match iterator. For a full-read placement [a,b), a 31-mer start
+is witnessed only in [a,b-30). Difference arrays reconstruct both
+original base-coverage tracks (verified against the prior metrics and
+the rival's full per-base sidecar), as well as the direct-window track.
+A fixture with adjacent nonoverlapping exact reads verifies the
+distinction. Inputs, source, final and archived raw-stage provenance
+were rechecked. No assembly or frozen pipeline was rerun.
+
+The 7,348 earlier rival-only keys become 7,102 directly witnessed
+rival-only keys; 3,034 (42.7%) occur in both archived raw-stage unions,
+and 4,068 (57.3%) are absent. Twenty-eight cases have some such keys
+present and four have all present, as before. R082's selected-rival
+deficit of five becomes a tie. The largest remaining directly
+witnessed deficits absent in raw output are R173 (1,239), R110 (412),
+and R128 (333). The earlier selected rival and case roster are kept
+fixed; this is not a new adverse-case census or new gate.
+
+Read-only evidence:
+- /workspace/p2-whole-read-window-attribution-20261201T2104Z/audit.json
+  SHA256 53c108237f05b32c1643a553aef99d1a968eea88987438f9cc7f40e45caed377
+- /workspace/p2-whole-read-window-attribution-20261201T2104Z/audit.py
+
+The new result refines the diagnostic without replacing the required
+Intent 014 base-coverage tracks or inferring biological truth, genome
+membership, or long-range phase. These measurements remain historical
+alpha.7, not the current champion.
