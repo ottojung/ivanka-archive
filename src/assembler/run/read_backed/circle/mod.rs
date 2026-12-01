@@ -3,6 +3,7 @@ mod overlap;
 mod rotate;
 mod seam;
 mod support;
+mod terminal;
 #[cfg(test)]
 mod test_junction;
 #[cfg(test)]
@@ -10,7 +11,8 @@ mod test_variable;
 #[cfg(test)]
 mod tests;
 
-use super::{encode, Reads, K};
+use super::{encode, rc, Entry, Reads, K};
+pub(super) use terminal::recover_entries;
 const MAX_OVERLAP: usize = 512;
 const MIN_OVERLAP: usize = 256;
 

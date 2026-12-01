@@ -38,7 +38,7 @@ pub(super) fn component(
     if repaired.is_some() {
         eprintln!("IVANKA_READ_BACKED_REOPENED_CYCLE len={}", sequence.len());
     }
-    ranking::pieces(joined, sequence.len())
+    let entries: Vec<Entry> = ranking::pieces(joined, sequence.len())
         .into_iter()
         .enumerate()
         .flat_map(|(index, (from, to))| {
@@ -50,5 +50,7 @@ pub(super) fn component(
             };
             tiling::present(sequence, depth, (from, to), &name)
         })
-        .collect()
+        .collect();
+    // Only an intact reopened path may be extended; never cross a split or tile.
+    circle::recover_entries(entries, repaired.is_some(), sequence, reads, native.len())
 }
