@@ -15,6 +15,7 @@ pub(super) fn sequence(len: usize, seed: u64) -> Vec<u8> {
 
 pub(super) fn reads() -> Reads {
     Reads {
+        quals: Vec::new(),
         seqs: Vec::new(),
         index: Default::default(),
         seed_counts: Default::default(),

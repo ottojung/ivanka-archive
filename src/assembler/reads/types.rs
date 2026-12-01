@@ -14,6 +14,8 @@ pub(crate) type OverhangCache = RefCell<HashMap<Vec<u8>, Rc<ReadOverhangs>>>;
 pub(crate) struct Reads {
     // Each read and its reverse complement have different index IDs.
     pub(crate) seqs: Vec<Vec<u8>>,
+    // Phred+33 qualities aligned to seqs; reverse-complement entries reversed.
+    pub(crate) quals: Vec<Vec<u8>>,
     pub(crate) index: HitIndex,
     pub(crate) seed_counts: HashMap<u64, u32>,
     pub(crate) max_read_len: usize,
