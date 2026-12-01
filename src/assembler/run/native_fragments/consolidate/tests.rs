@@ -1,5 +1,5 @@
-use super::sequence;
 use super::{apply, represent, HashSet};
+use super::{rc, reads, sequence, verified};
 
 #[test]
 fn consolidation_requires_one_intact_observation_and_protects_seed() {
@@ -35,3 +35,7 @@ fn consolidation_requires_one_intact_observation_and_protects_seed() {
     assert_eq!(selected, vec![seed, fragment, unrelated]);
     assert!(old.is_subset(&represented));
 }
+
+mod orientation;
+
+mod verification;

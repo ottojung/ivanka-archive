@@ -9,7 +9,7 @@ mod support;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use tests::sequence;
+use tests::{reads, sequence};
 
 pub(super) use super::{fasta_seeds, rc, rolling_canonical_kmers, Reads};
 pub(crate) use select::retain;

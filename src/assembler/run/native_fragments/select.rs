@@ -35,7 +35,7 @@ pub(crate) fn retain(
         added += 1;
     }
     added += additive::fill(contigs, &mut represented, &candidates, limit);
-    consolidate::apply(contigs, &mut represented, &candidates, protected);
+    consolidate::verified(contigs, &mut represented, &candidates, protected, reads);
     eprintln!(
         "IVANKA_NATIVE_FRAGMENT_TOTAL added={} limit={}",
         added, limit
