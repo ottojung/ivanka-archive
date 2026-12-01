@@ -1,5 +1,8 @@
 //! Conservative replacement of two selected paths by a pair with strictly
 //! better original-fragment evidence. No sequence is extended or invented.
+mod additive;
+#[cfg(test)]
+mod additive_tests;
 mod choice;
 mod evidence;
 mod placement;
@@ -33,7 +36,12 @@ pub(in super::super) fn improve(
         return None;
     }
     let masks = evidence::masks(contigs, reads, &eligible);
-    let replacement = choice::best(&masks, &eligible, [selected[0], selected[1]])?;
-    eprintln!("IVANKA_EXACT_PAIR_SUPERSET old={selected:?} replacement={replacement:?}");
-    Some(replacement.to_vec())
+    let old = [selected[0], selected[1]];
+    if let Some(replacement) = choice::best(&masks, &eligible, old) {
+        eprintln!("IVANKA_EXACT_PAIR_SUPERSET old={selected:?} replacement={replacement:?}");
+        return Some(replacement.to_vec());
+    }
+    let extra = additive::additional(&masks, &eligible, old)?;
+    eprintln!("IVANKA_EXACT_PAIR_ADDITIVE old={selected:?} extra={extra}");
+    Some(vec![old[0], old[1], extra])
 }
