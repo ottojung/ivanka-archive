@@ -4,3 +4,4 @@ use super::{ranking, reads::K};
 mod alternatives;
 mod cap;
 mod coverage;
+mod shadow_novel_locus;

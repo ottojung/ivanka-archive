@@ -3,6 +3,7 @@ use super::reads::{encode, rolling_canonical_kmers, K};
 use std::collections::{HashMap, HashSet};
 mod evaluation;
 mod kmer;
+mod novel;
 mod redundancy;
 mod report;
 mod selection;
