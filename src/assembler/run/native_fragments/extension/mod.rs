@@ -1,6 +1,19 @@
 mod choose;
-use super::{rc, represent, rolling_canonical_kmers};
+mod evidence;
+use super::{rc, represent, rolling_canonical_kmers, Reads};
 use std::collections::HashSet;
+
+/// Check an unambiguous original-pair/direct-read witness and local support
+/// before extending. The existing selection rank is not altered.
+pub(super) fn verified(
+    contigs: &mut [Vec<u8>],
+    represented: &mut HashSet<u64>,
+    candidates: &[(Vec<u8>, usize)],
+    reads: &Reads,
+) {
+    let eligible = evidence::eligible(contigs, candidates, reads);
+    extend(contigs, represented, &eligible);
+}
 
 /// Caller excludes protected seeds; every replaced sequence stays intact.
 /// Every accepted extension strictly enlarges the represented key set.

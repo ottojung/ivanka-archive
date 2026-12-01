@@ -9,7 +9,7 @@ pub(super) struct Extension {
 }
 
 /// Keep the old orientation and require every old base to remain intact.
-fn containing(old: &[u8], seq: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn containing(old: &[u8], seq: &[u8]) -> Option<Vec<u8>> {
     if seq.len() <= old.len() || old.is_empty() {
         return None;
     }

@@ -17,3 +17,16 @@ fn protected_seed_is_unchanged_but_nonseed_can_be_extended() {
     assert_eq!(contigs[1], second);
     assert_eq!(contigs[2], other);
 }
+
+#[test]
+fn extension_rejects_single_weak_mate_tail() {
+    let fragment = sequence(270, 17);
+    let first = fragment[..150].to_vec();
+    let mut reads = fixtures::paired_library(&fragment, 1);
+    fixtures::add(&mut reads, &first, 400, 40);
+    let mut paths = vec![first.clone()];
+    let mut keys = std::collections::HashSet::new();
+    super::represent::cover(&mut keys, &first);
+    super::extension_impl::verified(&mut paths, &mut keys, &[(fragment, 41)], &reads);
+    assert_eq!(paths, vec![first]);
+}
