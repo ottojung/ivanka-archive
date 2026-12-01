@@ -33,3 +33,18 @@ fn additive_fill_respects_cap() {
     );
     assert_eq!(contigs.len(), 2);
 }
+
+#[test]
+fn disjoint_priority_uses_distinct_breadth_before_support() {
+    let short = sequence(60, 20);
+    let long = sequence(100, 21);
+    let mut data = reads();
+    data.seqs = repeated_fragment(&short, 30);
+    data.seqs.extend(repeated_fragment(&long, 16));
+    let mut contigs = vec![sequence(120, 1)];
+    assert_eq!(
+        super::super::retain(&mut contigs, &data, 2, None, 1).unwrap(),
+        1
+    );
+    assert_eq!(contigs[1], long);
+}

@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use std::io;
 
 /// Fill unused native contig slots with intact read-derived fragments.
-/// The baseline allocation is unchanged; a later additive pass may use only
-/// slots it leaves free. Non-seed contigs can then be extended by an
+/// Rank disjoint observations by distinct breadth, then support. The additive
+/// pass uses only remaining slots. Non-seed contigs can be extended by an
 /// intact observation containing their entire previous sequence.
 pub(crate) fn retain(
     contigs: &mut Vec<Vec<u8>>,
@@ -21,7 +21,14 @@ pub(crate) fn retain(
     let first = protected.min(contigs.len());
     let mut added = 0;
     let candidates = support::ranked(reads);
-    for (seq, observed_pairs) in &candidates {
+    let mut disjoint = candidates.iter().collect::<Vec<_>>();
+    disjoint.sort_by_cached_key(|(seq, support)| {
+        (
+            std::cmp::Reverse(represent::novel_count(&represented, seq)),
+            std::cmp::Reverse(*support),
+        )
+    });
+    for (seq, observed_pairs) in disjoint {
         if contigs.len() >= limit {
             break;
         }
