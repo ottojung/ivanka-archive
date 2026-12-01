@@ -3,6 +3,7 @@ mod additive;
 mod cases;
 mod extension;
 mod rank;
+mod recycle;
 mod represent;
 mod select;
 mod support;

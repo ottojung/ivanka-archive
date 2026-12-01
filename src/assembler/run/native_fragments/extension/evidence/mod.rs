@@ -13,16 +13,26 @@ pub(super) fn eligible(
     candidates: &[(Vec<u8>, usize)],
     reads: &Reads,
 ) -> Vec<(Vec<u8>, usize)> {
+    eligible_for(candidates, reads, |seq| {
+        contigs
+            .iter()
+            .any(|old| choose::containing(old, seq).is_some())
+    })
+}
+
+/// The same witness and local-support contract applies to all refill choices.
+pub(in super::super) fn eligible_for(
+    candidates: &[(Vec<u8>, usize)],
+    reads: &Reads,
+    accept: impl Fn(&[u8]) -> bool,
+) -> Vec<(Vec<u8>, usize)> {
     let mut wanted = HashSet::new();
     let mut counts = HashMap::new();
     for (seq, _) in candidates {
         if seq.len() < 31 || seq.iter().any(|b| !b"ACGT".contains(b)) {
             continue;
         }
-        if !contigs
-            .iter()
-            .any(|old| choose::containing(old, seq).is_some())
-        {
+        if !accept(seq) {
             continue;
         }
         let keys: HashSet<_> = rolling_canonical_kmers(seq).collect();

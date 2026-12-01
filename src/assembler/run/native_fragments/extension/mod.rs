@@ -1,5 +1,5 @@
 mod choose;
-mod evidence;
+pub(super) mod evidence;
 use super::{rc, represent, rolling_canonical_kmers, Reads};
 use std::collections::HashSet;
 

@@ -1,4 +1,4 @@
-use super::{additive, extension, represent, support, Reads};
+use super::{additive, extension, recycle, represent, support, Reads};
 use std::collections::HashSet;
 use std::io;
 
@@ -38,6 +38,7 @@ pub(crate) fn retain(
     }
     added += additive::fill(contigs, &mut represented, &candidates, limit);
     extension::verified(&mut contigs[first..], &mut represented, &candidates, reads);
+    recycle::verified(contigs, &mut represented, &candidates, first, limit, reads);
     eprintln!(
         "IVANKA_NATIVE_FRAGMENT_TOTAL added={} limit={}",
         added, limit
