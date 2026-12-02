@@ -1,11 +1,12 @@
-//! Bounded terminal completion, only after an intact cycle reopening.
+//! Bounded original-read terminal completion of intact paths.
 mod evidence;
+mod ordinary;
 mod recovery;
 mod robust;
 #[cfg(test)]
 mod tests;
 use super::Entry;
-use super::{rc, Reads};
+use super::{rc, rolling_canonical_kmers, Reads, K};
 use recovery::recover;
 const CHUNK: usize = 16;
 
@@ -33,3 +34,5 @@ pub(in super::super) fn recover_entries(
     }
     entries
 }
+
+pub(in super::super) use ordinary::recover_ordinary_entries;

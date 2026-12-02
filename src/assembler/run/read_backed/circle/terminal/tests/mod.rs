@@ -1,5 +1,5 @@
-use super::{evidence, recover_entries, Reads};
-mod fixture;
+use super::{evidence, ordinary, recover_entries, recover_ordinary_entries, Reads};
+pub(super) mod fixture;
 use fixture::{library, path};
 #[test]
 fn only_distinct_agreeing_pair_witnesses_extend_intact_reopened_path() {
@@ -23,3 +23,6 @@ fn only_distinct_agreeing_pair_witnesses_extend_intact_reopened_path() {
     assert!(evidence::next(&seq, &library(&seq, &tail, 1)).is_none());
     assert!(evidence::next(&seq, &library(&seq, &tail, 2)).is_none());
 }
+
+mod ordinary_cases;
+use fixture::library_count;

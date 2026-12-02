@@ -11,8 +11,8 @@ mod test_variable;
 #[cfg(test)]
 mod tests;
 
-use super::{encode, rc, Entry, Reads, K};
-pub(super) use terminal::recover_entries;
+use super::{encode, rc, rolling_canonical_kmers, tiling, Entry, Reads, K};
+
 const MAX_OVERLAP: usize = 512;
 const MIN_OVERLAP: usize = 256;
 
@@ -31,4 +31,19 @@ pub(super) fn repair(sequence: &[u8], depth: &[u32], reads: &Reads) -> Option<(V
     }
     let cut = breakpoint::locate(core, |word| support::present(word, reads))?;
     rotate::at(sequence, depth, cut, overlap, K)
+}
+
+pub(super) fn finish_entries(
+    entries: Vec<Entry>,
+    repaired: bool,
+    sequence: &[u8],
+    depth: &[u32],
+    reads: &Reads,
+    native_len: usize,
+) -> Vec<Entry> {
+    if !repaired && tiling::uniformly_supported(depth) {
+        terminal::recover_ordinary_entries(entries, sequence, reads)
+    } else {
+        terminal::recover_entries(entries, repaired, sequence, reads, native_len)
+    }
 }
