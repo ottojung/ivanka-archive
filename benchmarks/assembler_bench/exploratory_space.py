@@ -99,9 +99,12 @@ def admit_reserve(registry, baseline, root, image_store, workspace, proposed_byt
 
 
 def admit(registry, baseline, root, image_store, workspace, proposed_bytes):
-    """Optional usage audit, not a runtime guard or project quota."""
+    """Optional usage audit, not a runtime guard or project quota.
+
+    Intent 018: no free-space admission gate. Usage is measured and reported;
+    available space is never a condition of benchmark progress.
+    """
     admit_reserve(registry, baseline, root, image_store, workspace, proposed_bytes)
-    cfg = registry["policy"]
     extra_layers = max(0, allocated(image_store) - baseline["base_store_bytes"])
     retained_all = allocated(root)
     # Podman image imports and builds spill large temporary layers into TMPDIR.
@@ -110,26 +113,21 @@ def admit(registry, baseline, root, image_store, workspace, proposed_bytes):
     # temporaries already included in the project total.
     temp_bytes = min(allocated_optional(px_temp_dir(root)), retained_all)
     retained = retained_all - temp_bytes
-    used, free = retained + temp_bytes + extra_layers, available(workspace)
-    # Real incremental usage is measured and reported, never compared to an
-    # invented project ceiling. The independent shared-filesystem reserve is
-    # the only hard bound and still fails closed for every proposed arm.
-    if free - proposed_bytes < cfg["min_workspace_free_bytes"]:
-        raise ValueError("exploration would breach the workspace reserve")
+    used = retained + temp_bytes + extra_layers
     return {"retained_bytes": retained, "temp_bytes": temp_bytes,
             "new_image_bytes": extra_layers, "incremental_bytes": used,
-            "free_bytes": free, "admitted_reservation_bytes": proposed_bytes}
+            "free_bytes": None, "admitted_reservation_bytes": proposed_bytes}
 
 
 def initial(root, image_store, workspace, registry):
-    """Record before creating ANY exploratory images; require an empty root."""
+    """Record before creating ANY exploratory images; require an empty root.
+
+    Intent 018: no minimum free-space floor or admission gate.
+    """
     target = Path(root).resolve()
     if not target.is_dir() or any(target.iterdir()):
         raise ValueError("admission baseline must start with an empty project root")
     cfg = registry["policy"]
-    free = available(workspace)
-    if free < cfg["min_workspace_free_bytes"]:
-        raise ValueError("not enough space to keep the shared filesystem reserve")
     return {"schema": "ivanka.exploratory.storage-baseline.v1",
             "root": str(target), "image_store": str(Path(image_store).resolve()),
             "workspace": str(Path(workspace).resolve()),
