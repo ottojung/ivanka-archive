@@ -360,6 +360,16 @@ def load_committed(folder, case_hashes, image):
         if final["source_output"] != "conseq.csv" or sha256(
                 Path(folder) / "conseq.csv") != final["conseq_csv_sha256"]:
             raise ValueError("retained consensus differs")
+        uncovered = candidate.get("uncovered_alignment")
+        if uncovered is not None:
+            from benchmarks.uncovered_consensus import read_final
+            if (uncovered["covered"]["output_sha256"] != final["conseq_csv_sha256"]
+                    or uncovered["covered"]["score"] != candidate.get("score")):
+                raise ValueError("committed uncovered covered view differs")
+            actual = read_final(folder, uncovered=True)
+            if (uncovered["uncovered"]["output_sha256"] != actual["sha256"]
+                    or uncovered["uncovered"]["source_output"] != actual["source_output"]):
+                raise ValueError("committed uncovered output differs")
         from benchmarks.retained_artifacts import _verify_metrics
         _verify_metrics(sealed["metrics"], Path(folder).resolve())
     return row
@@ -398,11 +408,22 @@ def adopt_pilot(case_id, destination, case_dir, hashes, image, timer, env):
     assert_reference_blind(argv)
     from benchmarks.retained_artifacts import _verify_metrics
     _verify_metrics(evidence["metrics"], pilot.resolve())
+    manifest_data = json.loads((case_dir / "manifest.json").read_text())
     result = evaluate_final_alignment(
-        json.loads((case_dir / "manifest.json").read_text()),
-        case_dir / "hidden-truth/haplotypes.fasta", pilot)
+        manifest_data, case_dir / "hidden-truth/haplotypes.fasta", pilot)
     if result != report["score"]:
         raise ValueError("independent pilot alignment differs")
+    from benchmarks.uncovered_scoring import evaluate as evaluate_uncovered
+    uncovered = evaluate_uncovered(
+        pilot, manifest=manifest_data,
+        truth_path=case_dir / "hidden-truth/haplotypes.fasta")
+    if (uncovered["covered"]["output_sha256"]
+            != result["source"]["conseq_csv_sha256"]
+            or uncovered["covered"]["score"] != result["score"]):
+        raise ValueError("pilot uncovered rescore covered view differs")
+    recorded = report.get("uncovered_alignment")
+    if recorded is not None and recorded != uncovered:
+        raise ValueError("pilot uncovered score differs")
     if (pilot / "scratch").exists():
         raise ValueError("pilot scratch not retired")
     shutil.copytree(pilot, destination)
@@ -415,6 +436,7 @@ def adopt_pilot(case_id, destination, case_dir, hashes, image, timer, env):
             "peak_sampled_rss_bytes": report["peak_sampled_rss_bytes"],
             "container_dead": True, "dominant_exact": result["dominant_exact"],
             "final_dominant": result["source"], "per_truth": result["source"]["per_truth"],
+            "uncovered_alignment": uncovered,
             "diagnostics": evidence["public_diagnostics"],
             "terminal_retention": json.loads((pilot / "pilot-retention.json").read_text()),
             "reused_pilot": {"receipt_sha256": sha256(receipt_path),
@@ -793,12 +815,22 @@ def run(args):
                         destination)
                     if metrics["score_origin"] != MULTITRUTH_SCORE_ORIGIN:
                         raise ValueError("wrong final MiCall score origin")
+                    from benchmarks.uncovered_scoring import evaluate as evaluate_uncovered
+                    uncovered = evaluate_uncovered(
+                        destination,
+                        manifest=json.loads((case_dir / "manifest.json").read_text()),
+                        truth_path=case_dir / "hidden-truth/haplotypes.fasta")
+                    if (uncovered["covered"]["output_sha256"]
+                            != metrics["source"]["conseq_csv_sha256"]
+                            or uncovered["covered"]["score"] != metrics["score"]):
+                        raise ValueError("uncovered rescore covered view differs")
                     record.update(
                         status="success", seconds=clock["seconds"],
                         timing=clock, score=metrics["score"],
                         dominant_exact=metrics["dominant_exact"],
                         final_dominant=metrics["source"],
-                        per_truth=metrics["source"]["per_truth"])
+                        per_truth=metrics["source"]["per_truth"],
+                        uncovered_alignment=uncovered)
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     record["error"] = f"{type(exc).__name__}: {exc}"
             else:
