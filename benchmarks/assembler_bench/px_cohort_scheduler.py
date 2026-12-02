@@ -1127,11 +1127,16 @@ def checkpoint_path(root):
 
 
 def write_checkpoint(root, plan, completed):
-    """Persist a verified snapshot; receipts remain the resume authority."""
+    """Persist a verified snapshot; receipts remain the resume authority.
+
+    Serialized with receipt/index transactions so checkpoint publication
+    cannot race with canonical receipt or index mutation.
+    """
     state = {"schema": CHECKPOINT_SCHEMA, "plan_sha256": _plan_digest(plan),
              "completed": list(completed)}
     _assert_public(state)
-    return _atomic_json(checkpoint_path(root), state)
+    with receipt_transaction(root, write=True):
+        return _atomic_json(checkpoint_path(root), state)
 
 
 def _receipt_accepted(receipt):
@@ -1157,7 +1162,9 @@ def resume(plan, root):
     """Reconcile a checkpoint with receipts; receipts remain authoritative."""
     path = checkpoint_path(root)
     if path.is_file():
-        state = json.loads(path.read_bytes())
+        with receipt_transaction(root):
+            raw = path.read_bytes() if path.is_file() else b""
+        state = json.loads(raw) if raw else {}
         if (state.get("schema") == CHECKPOINT_SCHEMA
                 and state.get("plan_sha256") == _plan_digest(plan)):
             completed = set(state.get("completed", []))
