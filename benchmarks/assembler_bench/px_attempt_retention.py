@@ -466,8 +466,8 @@ def _seal(archive, prior, mode, source):
                                      "storage_mode": mode}, source, name=SEAL)
 
 
-def _planned_entries(archive, prior, source, mode):
-    evidence = _load_sealed_evidence(archive / SEAL, source)
+def _planned_entries(archive, prior, source, mode, *, seal_name=SEAL):
+    evidence = _load_sealed_evidence(archive / seal_name, source)
     if evidence.get("failure") != prior:
         raise ValueError("sealed failure receipt differs")
     if evidence.get("storage_mode") != mode:
