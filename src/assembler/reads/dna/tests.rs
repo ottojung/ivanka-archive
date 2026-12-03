@@ -30,3 +30,19 @@ fn rolling_canonical_agrees_with_full_window_encoding() {
         .collect::<Vec<_>>();
     assert_eq!(rolling_canonical_kmers(&seq).collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn rolling_offsets_do_not_compact_across_ambiguous_bases() {
+    let mut seq = b"ACGT".repeat(40);
+    seq[45] = b'N';
+    seq[80] = b'N';
+    let expected = seq
+        .windows(K)
+        .enumerate()
+        .filter_map(|(i, w)| Some((i, encode(w)?.min(encode(&rc(w))?))))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rolling_canonical_positions(&seq).collect::<Vec<_>>(),
+        expected
+    );
+}

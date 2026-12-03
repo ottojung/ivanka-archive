@@ -1,4 +1,4 @@
-use super::{index::Hits, Reads, K};
+use super::{index::Hits, rolling_canonical_kmers, Reads, K};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Statistics {
@@ -17,11 +17,9 @@ pub(super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -> Statisti
     for oriented in reads.seqs.chunks_exact(4).take(80_000) {
         let mut matched = HashMap::<usize, HashSet<usize>>::new();
         for read in [&oriented[0], &oriented[2]] {
-            if read.len() < K {
-                continue;
-            }
-            for pos in (0..=read.len() - K).step_by(2) {
-                if let Some(locations) = hits.get(&read[pos..pos + K]) {
+            // Every valid position is observed, independent of read parity.
+            for key in rolling_canonical_kmers(read) {
+                if let Some(locations) = hits.get(&key) {
                     for &(candidate, locus) in locations {
                         matched.entry(candidate).or_default().insert(locus);
                     }

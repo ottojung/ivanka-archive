@@ -25,5 +25,5 @@ fn narrow_dense_contig_can_beat_long_unsupported_extension() {
 #[test]
 fn repetitive_kmers_cannot_inflate_original_pair_evidence() {
     let hits = index::build(&[vec![b'A'; 1000]]);
-    assert!(!hits.contains_key(&[b'A'; 31]));
+    assert!(!hits.contains_key(&index::key(&[b'A'; 31]).unwrap()));
 }

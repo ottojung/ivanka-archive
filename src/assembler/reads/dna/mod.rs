@@ -8,6 +8,6 @@ mod encoding;
 mod strand;
 #[cfg(test)]
 mod tests;
-pub(crate) use canonical::rolling_canonical_kmers;
+pub(crate) use canonical::{rolling_canonical_kmers, rolling_canonical_positions};
 pub(crate) use encoding::{decode, encode};
 pub(crate) use strand::rc;
