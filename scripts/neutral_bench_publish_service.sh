@@ -39,6 +39,13 @@ if { [ -n "$VERIFIED_UNCOVERED_REGISTRY" ] && [ -z "$VERIFIED_UNCOVERED_SHA256" 
     echo "Incomplete verified uncovered alignment registry configuration" >&2
     exit 3
 fi
+VERIFIED_WEIGHT_REGISTRY=${VERIFIED_WEIGHT_REGISTRY:-}
+VERIFIED_WEIGHT_SHA256=${VERIFIED_WEIGHT_SHA256:-}
+if { [ -n "$VERIFIED_WEIGHT_REGISTRY" ] && [ -z "$VERIFIED_WEIGHT_SHA256" ]; } ||
+   { [ -z "$VERIFIED_WEIGHT_REGISTRY" ] && [ -n "$VERIFIED_WEIGHT_SHA256" ]; }; then
+    echo "Incomplete verified weighted alignment registry configuration" >&2
+    exit 3
+fi
 VERIFIED_EXTENDED_UNCOVERED_REGISTRY=${VERIFIED_EXTENDED_UNCOVERED_REGISTRY:-}
 VERIFIED_EXTENDED_UNCOVERED_SHA256=${VERIFIED_EXTENDED_UNCOVERED_SHA256:-}
 if { [ -n "$VERIFIED_EXTENDED_UNCOVERED_REGISTRY" ] && [ -z "$VERIFIED_EXTENDED_UNCOVERED_SHA256" ]; } ||
@@ -50,6 +57,8 @@ PX_STORAGE_CONF="$PX_ROOT/storage.conf"
 export PX_STORAGE_CONF
 REAL_DATA=/workspace/denovo-example-io-1
 TRANSACTION="$R/comparator-services/neutral-publisher-transaction.json"
+# IVANKA_DATA_BRANCH_STAGE_PROTOCOL=v1
+: "${IVANKA_BRANCH_STAGE_ROOT:?missing owned per-cycle staging directory}"
 transaction() {
   PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
     benchmarks.assembler_bench.publisher_transaction "$1" \
@@ -89,33 +98,17 @@ while :; do
     fi
     git -C "$WEB" fetch -q origin main
     git -C "$WEB" reset -q --hard origin/main
-    now=$(date -u +%s)
-    latest=$(git -C "$WEB" log -1 --format=%ct)
-    if [ $((now-latest)) -lt 240 ]; then
-      echo "NEUTRAL_PAGES_QUIET_WINDOW $(date -u +%FT%TZ)"; exit 0
-    fi
-    if { [ ! -f "$WEB/site/bench/data/runs.json" ] &&
-         [ ! -f "$WEB/site/bench/data/runs.json.gz" ]; } ||
-       [ ! -f "$WEB/site/bench/data/assembler-evidence.json" ]; then
-      echo "NEUTRAL_SITE_CONTENT_NOT_DEPLOYED"; exit 3
-    fi
-
-    transaction begin
-    trap '
-      rc=$?
-      if [ "$rc" -ne 0 ]; then
-        git -C "$WEB" rebase --abort >/dev/null 2>&1 || :
-        transaction recover || echo "NEUTRAL_PUBLISHER_RECOVERY_DEFERRED"
-      fi
-      exit "$rc"
-    ' 0
+    PUBLISH_SITE="$IVANKA_BRANCH_STAGE_ROOT/site"
+    PRIOR="$IVANKA_BRANCH_STAGE_ROOT/prior"
+    PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m benchmarks.assembler_bench.branch_data stage \
+      --site "$WEB/site/bench" --stage "$PUBLISH_SITE" --prior "$PRIOR"
 
     # Optional new PX receipts are routed to the neutral evidence publisher,
     # never to the retired exploratory-candidates snapshot.
     if [ -n "${PX_RESULTS:-}" ]; then
       PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
         benchmarks.assembler_bench.exploratory_publication \
-        --site "$WEB/site/bench" \
+        --site "$PUBLISH_SITE" \
         $(for spec in $PX_RESULTS; do printf '%s' "--results $spec "; done) \
         --publish-neutral
     fi
@@ -145,7 +138,7 @@ while :; do
     if [ -f "$PX_ROOT/receipts/index.json" ]; then
       PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
         benchmarks.assembler_bench.px_cohort_ingest \
-        --site "$WEB/site/bench" --root "$PX_ROOT" \
+        --site "$PUBLISH_SITE" --root "$PX_ROOT" \
         --real-data "$REAL_DATA" --registry "$PX_REGISTRY" \
         --handoff-dir "$PX_ROOT/handoff" $PX_IDENTITY_ARGS
     fi
@@ -176,7 +169,7 @@ while :; do
         pending_registry="$EXTENDED_UNCOVERED_REFRESH_DIR/pending-$(date -u +%Y%m%dT%H%M%SZ)-$$.json"
         PYTHONPATH="$REPO:$REPO/benchmarks" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
           nice -n 15 "$PY" -m benchmarks.assembler_bench.uncovered_extended \
-          --root "$PX_ROOT" --site "$WEB/site/bench" --real-data "$REAL_DATA" \
+          --root "$PX_ROOT" --site "$PUBLISH_SITE" --real-data "$REAL_DATA" \
           --synthetic-data /workspace/ivanka-synthetic-abundance15-464-20261117 \
           --remap-registry "$REMAP_PUBLICATION_REGISTRY" \
           --projects "$R/ivanka/micall/projects.json" \
@@ -200,9 +193,12 @@ while :; do
     if [ -n "$VERIFIED_UNCOVERED_REGISTRY" ]; then
       set -- "$@" --verified-uncovered-registry "$VERIFIED_UNCOVERED_REGISTRY" --verified-uncovered-sha256 "$VERIFIED_UNCOVERED_SHA256"
     fi
+    if [ -n "$VERIFIED_WEIGHT_REGISTRY" ]; then
+      set -- "$@" --verified-weight-registry "$VERIFIED_WEIGHT_REGISTRY" --verified-weight-sha256 "$VERIFIED_WEIGHT_SHA256"
+    fi
     PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
       benchmarks.assembler_bench.current_publish "$@" \
-      --site "$WEB/site/bench" \
+      --site "$PUBLISH_SITE" \
       --synthetic "$R/phase-synthetic464" \
       --synthetic-data /workspace/ivanka-synthetic-abundance15-464-20261117 \
       --synthetic-runner "$SYN_SOURCE" $PX_IDENTITY_FLAG \
@@ -224,64 +220,27 @@ while :; do
        [ -z "$(git -C "$Q" status --porcelain)" ]; then
       PYTHONPATH="$Q:$Q/benchmarks" "$PY" -m \
         benchmarks.resource_limits.report_cli --root "$R" \
-        --output "$WEB/site/bench/data/resource-policy.json"
+        --output "$PUBLISH_SITE/data/resource-policy.json"
       PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
         benchmarks.assembler_bench.resource_policy_neutral \
-        --path "$WEB/site/bench/data/resource-policy.json"
+        --path "$PUBLISH_SITE/data/resource-policy.json"
     else
       echo "RESOURCE_POLICY_SOURCE_DRIFT"; exit 3
     fi
 
-    # A fresh directory each cycle: site_build refuses to overwrite a build.
-    VERIFY_ROOT=$(mktemp -d "$R/neutral-verify-root.XXXXXX")
-    VERIFY="$VERIFY_ROOT/site"
-    if ! PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
-        benchmarks.assembler_bench.site_build --output "$VERIFY"; then
-      rm -rf "$VERIFY_ROOT"
-      echo "NEUTRAL_SITE_VERIFY_FAILED"; exit 3
-    fi
-    rm -rf "$VERIFY_ROOT"
-    PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m \
-      benchmarks.assembler_bench.public_vocabulary --site "$WEB/site/bench" || \
-      { echo "NEUTRAL_VOCABULARY_FAILED"; exit 3; }
-
-    RUN_SNAPSHOT=site/bench/data/runs.json
-    if [ -f "$WEB/$RUN_SNAPSHOT.gz" ]; then RUN_SNAPSHOT="$RUN_SNAPSHOT.gz"; fi
-    git -C "$WEB" add -- "$RUN_SNAPSHOT" \
-      site/bench/data/mapping-diagnostics.json \
-      site/bench/data/live-fork-attestation.json \
-      site/bench/data/resource-policy.json \
-      site/bench/data/assembler-evidence.json \
-      site/bench/data/container-image-ids.json
-    if ! git -C "$WEB" diff --cached --quiet; then
-      # The automated publisher is the actual contributor; Otto is the signer.
-      git -C "$WEB" -c user.name="Otto Jung" -c user.email="otto.jung@vauplace.com" \
-        commit -S -qm "Publish neutral cohort-owned Assembler Bench results" \
-        -m "Co-authored-by: Ivanka Benchmark Publisher <ivanka-bench-publisher@marceline-dev>"
-      verify-otto-commit --repo "$WEB" HEAD
-      if ! git -C "$WEB" push -q origin HEAD:refs/heads/main; then
-        # Another publisher may have advanced main; rebase our data-only
-        # commit and retry rather than dropping verified measurements.
-        git -C "$WEB" fetch -q origin main
-        git -C "$WEB" -c user.name="Otto Jung" -c user.email="otto.jung@vauplace.com" \
-          rebase --gpg-sign origin/main
-        verify-otto-commit --repo "$WEB" HEAD
-        git -C "$WEB" push -q origin HEAD:refs/heads/main
-      fi
-      echo "NEUTRAL_SITE_PUSHED $(date -u +%FT%TZ)"
-    else
-      echo "NEUTRAL_SITE_UNCHANGED $(date -u +%FT%TZ)"
-    fi
+    # Full public evidence and vocabulary validation precede the signed data-branch push.
+    PYTHONPATH="$REPO:$REPO/benchmarks" "$PY" -m benchmarks.assembler_bench.branch_data publish \
+      --site "$PUBLISH_SITE" --prior "$PRIOR"
+    echo "NEUTRAL_DATA_BRANCH_VERIFIED $(date -u +%FT%TZ)"
     if [ -n "${new_registry:-}" ]; then
       printf '%s %s\n' "$VERIFIED_EXTENDED_UNCOVERED_SHA256" "$new_registry" > "$pointer.pending"
       mv "$pointer.pending" "$pointer"
     fi
-    transaction finish
   ) 9>"$R/comparator-services/neutral-publisher.lock" >>"$LOG" 2>&1
   rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then
     echo "NEUTRAL_PUBLICATION_RETRY rc=$rc $(date -u +%FT%TZ)" >>"$LOG"
   fi
-  sleep 300
+  exit "$rc"
 done

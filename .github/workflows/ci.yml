@@ -3,15 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      # Data-only publisher commits only update these generated files.
-      # Pages validates and deploys generated data independently.
-      - "site/bench/data/runs.json"
-      - "site/bench/data/runs.json.gz"
-      - "site/bench/data/assembler-evidence.json"
-      - "site/bench/data/mapping-diagnostics.json"
-      - "site/bench/data/live-fork-attestation.json"
-      - "site/bench/data/container-image-ids.json"
   pull_request:
   workflow_dispatch:
 
@@ -45,6 +36,8 @@ jobs:
           python-version: '3.13'
       - name: Install test and lint dependencies
         run: python -m pip install ruff==0.14.4 biopython==1.88 numpy==2.5.4
+      - name: Keep generated benchmark data out of source history
+        run: test -z "$(git ls-files -- site/bench/data/)"
       - name: Python lint (imports, correctness, closure capture)
         run: ruff check --select E4,E9,F,B006,B018,B023 benchmarks
       - name: Canonical Python regression suite (fast, no private data)

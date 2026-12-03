@@ -869,29 +869,17 @@ async function main() {
   new ResizeObserver(resize).observe(bar);
   resize();
   try {
-    const response=await fetch("./data/runs.json",{cache:"no-store"});
-    if(!response.ok)throw new Error("HTTP "+response.status);
-    state.data=await response.json();
-    const earlier=await fetch("./data/history.json",{cache:"no-store"});
-    if(!earlier.ok)throw new Error("Historical runs: HTTP "+earlier.status);
-    const history=await earlier.json();
+    const snapshot=await BenchBranchData.load();
+    state.data=await snapshot.get("runs.json");
+    const history=await snapshot.get("history.json");
     if(history.schema!=="ivanka.assembler-bench.execution-history.v1"||
        !Array.isArray(history.runs)) {
       throw new Error("Unsupported execution history");
     }
     state.data.runs.push(...history.runs);
-    try {
-      const diagnosticResponse=await fetch("./data/mapping-diagnostics.json");
-      state.diagnostics=diagnosticResponse.ok?await diagnosticResponse.json():null;
-    } catch (_) {state.diagnostics=null;}
-    try {
-      const identityResponse=await fetch("./data/container-image-ids.json");
-      state.imageIds=identityResponse.ok?await identityResponse.json():null;
-    } catch (_) {state.imageIds=null;}
-    try {
-      const evidenceResponse=await fetch("./data/assembler-evidence.json");
-      state.assemblerEvidence=evidenceResponse.ok?await evidenceResponse.json():null;
-    } catch (_) {state.assemblerEvidence=null;}
+    state.diagnostics=await snapshot.get("mapping-diagnostics.json");
+    state.imageIds=await snapshot.get("container-image-ids.json");
+    state.assemblerEvidence=await snapshot.get("assembler-evidence.json");
     if(!Array.isArray(state.data?.runs)||!state.data.runs.length)
       throw new Error("Unsupported or missing public data");
     runOptions();

@@ -6,3 +6,6 @@
 
 /.venv/
 **/__pycache__/
+
+# Generated publication belongs to benchmark-data, never source history.
+/site/bench/data/

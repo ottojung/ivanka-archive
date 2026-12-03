@@ -16,6 +16,13 @@ benchmark fix. See [binding frozen-base policy](docs/bench/frozen-micall-base.md
 and [docs/assembly-objective.md](docs/assembly-objective.md).**
 
 
+## Benchmark data publication (founder, December 3, 2026 UTC)
+
+Publish generated website data only to the dedicated signed rolling
+`benchmark-data` branch. Never add generated `site/bench/data/` files to a
+source branch or merge the data branch into source. See
+[the data-branch contract](docs/bench/benchmark-data-branch.md).
+
 ## Current work order (binding, December 1, 2026 UTC)
 
 Before accepting an assignment or launching a run, fetch the current default

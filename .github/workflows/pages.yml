@@ -27,22 +27,23 @@ concurrency:
 
 jobs:
   build:
-    name: Validate public data and build /bench
+    name: Validate frontend and build /bench
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      # site_build validates the actual generated assets; a separate fixture
-      # suite would repeat the same public-data contract without new coverage.
+      # Production evidence is validated by the signed data-branch publisher.
+      # Pages builds source only, independently of data publication.
       - name: Build reproducible project-path static site
         run: python -m benchmarks.assembler_bench.site_build --output _site
       - name: Confirm expected project subpath and no Jekyll rewriting
         run: |
           test -f _site/.nojekyll
           test -f _site/bench/index.html
-          test -f _site/bench/data/runs.json
+          test ! -e _site/bench/data
+          test -f _site/bench/branch_data.js
           test -f _site/bench/app.js
           test -f _site/bench/style.css
       - uses: actions/upload-pages-artifact@v4

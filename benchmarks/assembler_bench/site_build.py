@@ -23,23 +23,17 @@ SECRET = re.compile(r"/workspace/|/home/|_R[12]_[0-9]{3}|"
                     re.IGNORECASE)
 
 
-def validate_public_site(site=SITE):
+def validate_frontend(site=SITE):
     source = Path(site)
     required = ("index.html", "style.css", "subjects.js",
                 "metric_descriptions.js", "rankings.js", "distribution.js", "compare_views.js",
-                "overview.js", "app.js", "version_history.js",
-                "data/history.json",
-                "data/mapping-diagnostics.json",
-                "data/live-fork-attestation.json",
-                "data/assembler-evidence.json",
-                "data/container-image-ids.json")
+                "overview.js", "app.js", "version_history.js", "branch_data.js")
     if any(not (source / name).is_file() for name in required):
         raise ValueError("incomplete /bench site assets")
-    logical_runs = run_storage.read_bytes(source).decode("utf-8")
     html = (source / "index.html").read_text()
     js = (source / "app.js").read_text()
     for link in ('href="./style.css"', 'src="./subjects.js"',
-                 'src="./app.js"', 'src="./compare_views.js"',
+                 'src="./app.js"', 'src="./compare_views.js"', 'src="./branch_data.js"',
                  'src="./metric_descriptions.js"',
                  'src="./version_history.js"',
                  'id="runSelect"', 'id="resultRows"',
@@ -84,8 +78,8 @@ def validate_public_site(site=SITE):
             or (source / "comparator-progress.js").exists()
             or (source / "data/comparator-progress.json").exists()):
         raise ValueError("rerun-specific dashboard must not diverge from runs.json")
-    if 'fetch("./data/mapping-diagnostics.json"' not in js:
-        raise ValueError("mapping report must be fetched from same origin")
+    if 'snapshot.get("mapping-diagnostics.json")' not in js:
+        raise ValueError("mapping report must use the branch snapshot")
     if (any(name not in js for name in
             ("function drawDominance()", "function drawDiagnostics()",
              "function drawSubjectControls()", "function selectedSubjects()",
@@ -151,8 +145,9 @@ def validate_public_site(site=SITE):
     if ("label(run," not in views_text
             or "N/A means unavailable" not in views_text):
         raise ValueError("case detail must show published labels and N/A")
-    if 'fetch("./data/runs.json"' not in js:
-        raise ValueError("client must fetch same-origin relative data")
+    if ("BenchBranchData.load()" not in js or 'snapshot.get("runs.json")' not in js
+            or 'fetch("./data/' in js):
+        raise ValueError("client must use the dedicated data branch snapshot")
     if any(token in js for token in ("setInterval(", "setTimeout(",
                                       "EventSource(", "WebSocket(")):
         raise ValueError("static benchmark website must never poll or stream")
@@ -164,10 +159,25 @@ def validate_public_site(site=SITE):
         r'methodNotes|diagnostic_methods|"de_novo"|"denovo"|"method_kind"|'
         r'"reference_based"|"diagnostic_only"|"tool_notes"', re.IGNORECASE)
     for path in source.rglob("*"):
-        if (path.is_file() and path.suffix in {".js", ".css", ".html", ".json"}
+        if (path.is_file() and "data" not in path.relative_to(source).parts
+                and path.suffix in {".js", ".css", ".html", ".json"}
                 and classification.search(path.read_text())):
             raise ValueError(
                 f"assembler method classification in public asset: {path.name}")
+    return classification
+
+
+def validate_public_site(site=SITE):
+    from .branch_data import ASSETS
+    source = Path(site)
+    classification = validate_frontend(source)
+    for name in ASSETS[1:]:
+        path = source / "data" / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("missing or unsafe public asset: " + name)
+        if classification.search(path.read_text()):
+            raise ValueError("assembler method classification in public asset: " + name)
+    logical_runs = run_storage.read_bytes(source).decode("utf-8")
     if classification.search(logical_runs):
         raise ValueError("assembler method classification in public run snapshot")
     report = json.loads(logical_runs)
@@ -192,13 +202,12 @@ def validate_public_site(site=SITE):
 
 
 def build(output, site=SITE):
-    checked = validate_public_site(site)
+    validate_frontend(site)
     destination = Path(output)
     if destination.exists():
         raise FileExistsError("refusing to overwrite an existing Pages build")
     destination.mkdir(parents=True)
-    shutil.copytree(site, destination / "bench")
-    run_storage.materialize(destination / "bench")
+    shutil.copytree(site, destination / "bench", ignore=shutil.ignore_patterns("data"))
     (destination / ".nojekyll").write_text("")
     (destination / "index.html").write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -206,14 +215,15 @@ def build(output, site=SITE):
         '<title>Assembler Bench · MiCall comparisons</title>'
         '<meta http-equiv="refresh" content="0;url=./bench/">'
         '<a href="./bench/">Open the Assembler Bench</a></html>')
-    print(f"PAGES_BUILD_VERIFIED runs={checked} route=/bench/ path={destination}")
+    print(f"PAGES_BUILD_VERIFIED source-only route=/bench/ path={destination}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--site", type=Path, default=SITE)
     args = parser.parse_args()
-    build(args.output)
+    build(args.output, args.site)
 
 
 if __name__ == "__main__":
