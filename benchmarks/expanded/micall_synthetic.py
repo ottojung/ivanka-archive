@@ -79,6 +79,8 @@ def attempt(case, destination, name, image, timeout):
         record["kernel_accounting"] = accounting.finish()
         record["exit_code"] = process.returncode
         record["podman_stage"] = process.stage
+        if process.stage == "complete":
+            record["terminal_container_id"] = getattr(process, "container_id", None)
         record["container_wall_seconds"] = round(time.monotonic() - started, 6)
         if process.returncode != 0:
             raise ValueError(f"MiCall exited with code {process.returncode}")
@@ -90,6 +92,12 @@ def attempt(case, destination, name, image, timeout):
                 or clock["seconds"] > record["container_wall_seconds"] + 1):
             raise ValueError("invalid MiCall in-container monotonic timer")
         record["seconds"] = clock["seconds"]
+        # A complete detached lifecycle has removed the exact container.
+        # Collate the final consensus before scoring so its immutable receipt
+        # never points into an ephemeral scratch directory.
+        from benchmarks.retained_artifacts import promote_finals
+        if process.stage == "complete":
+            promote_finals(destination)
         metrics = evaluate_final_alignment(
             manifest, case_dir / manifest["hidden_truth_file"],
             destination)

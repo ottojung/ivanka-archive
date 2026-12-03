@@ -361,6 +361,20 @@ def logical_digest(path, *, format=FORMAT):
     raise FileNotFoundError(str(plain))
 
 
+def open_scratch_binary(path):
+    """Read the original scratch bytes through the existing verified codec."""
+    plain, compressed, meta = _paths(path)
+    if any(p.is_symlink() for p in (plain, compressed, meta)):
+        raise TableError("symlinked scratch source")
+    if compressed.is_file():
+        if plain.is_file():
+            _assert_equivalent(plain, compressed, meta, format=SCRATCH_FORMAT)
+        proof = load_meta(meta, format=SCRATCH_FORMAT)
+        _verify_compressed(compressed, proof)
+        return io.BufferedReader(_ProofRaw(compressed, proof))
+    return plain.open("rb")
+
+
 def open_table(path, *, newline="", encoding="utf-8", errors=None):
     """Open a logical table as text, transparently decoding a compressed one."""
     plain, compressed, meta_path = _paths(path)

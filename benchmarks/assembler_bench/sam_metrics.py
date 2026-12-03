@@ -1,5 +1,6 @@
 """Count per-primary-read SAM CIGAR soft clips without publishing read identities."""
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -23,7 +24,8 @@ def _cigar_parts(value):
 def summarize_sam(path):
     """Metric denominator: mapped primary *alignment records*, not molecules."""
     path = Path(path)
-    if not path.is_file():
+    from benchmarks.compressed_tables import open_scratch_binary, TableError
+    if not path.is_file() and not path.with_name(path.name + ".zst").is_file():
         return {"schema": SCHEMA, "status": "unavailable",
                 "reason": "SAM artifact not retained", "values": {}}
     counts = {key: 0 for key in (
@@ -39,7 +41,7 @@ def summarize_sam(path):
     mapq_sum = 0
     mapped_with_mapq = 0
     try:
-        with path.open("rb") as src:
+        with open_scratch_binary(path) as src:
             for line in src:
                 digest.update(line)
                 if line.startswith(b"@"):
@@ -99,7 +101,7 @@ def summarize_sam(path):
                 if len(visible) > 1 and visible[-1][1] == b"S":
                     counts["right_clip_events"] += 1
                     counts["right_clipped_bases"] += visible[-1][0]
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TableError) as exc:
         return {"schema": SCHEMA, "status": "invalid",
                 "reason": str(exc), "values": {}, "source_sha256": None}
     mapped = counts["primary_mapped"]
@@ -135,6 +137,25 @@ def public_diagnostics(folder):
     from benchmarks.diagnostic_metrics import extract
     root = Path(folder)
     sam = summarize_sam(root / "scratch" / "temp.sam")
+    if sam["status"] == "unavailable":
+        # Terminal evidence already carries the scientific/source pins. The
+        # compact mapping record is sealed against that same identity.
+        from benchmarks.retained_artifacts import _load_sealed_evidence
+        compact = root / "mapping_diagnostics.json"
+        terminal = root / "terminal_evidence.json"
+        if compact.is_file() and terminal.is_file():
+            sources = json.loads(terminal.read_bytes())["source_hashes"]
+            _load_sealed_evidence(terminal, sources)
+            sam = _load_sealed_evidence(compact, sources)["mapping"]
+        elif terminal.is_file():
+            doc = json.loads(terminal.read_bytes())
+            sealed = _load_sealed_evidence(terminal, doc["source_hashes"])
+            candidates = (sealed.get("public_diagnostics"),
+                          (sealed.get("candidate") or {}).get("diagnostics"))
+            for diagnostic in candidates:
+                if isinstance(diagnostic, dict) and isinstance(diagnostic.get("mapping"), dict):
+                    sam = diagnostic["mapping"]
+                    break
     nuc = extract(root)
     return {"schema": "assembler-bench.micall-diagnostics.v1",
             "mapping": sam,

@@ -428,6 +428,10 @@ class BackgroundSupervisor:
             # Publish observed RAM for EVERY terminal arm, including failures;
             # a null measurement remains null rather than being fabricated.
             sched.write_resource(self.root, arm, receipt)
+            # Retire each exact terminal failure before any retry can move
+            # its tree. Unproven teardown is deliberately left untouched.
+            if receipt.get("outcome") == "failure":
+                self._retire_terminal(arm, receipt, report, parallel_request)
             retryable = (receipt.get("outcome") == "failure"
                          and receipt.get("failure_reason")
                          in sched.INFRASTRUCTURE_FAILURE_REASONS)
@@ -440,10 +444,8 @@ class BackgroundSupervisor:
                 if not (self.root / STOP_FILE).is_file():
                     continue
             self._posthoc(arm, case, receipt)
-            if report.get("retention_container_id"):
-                from .px_retention import retire_finished_arm
-                retire_finished_arm(self.root, arm, receipt, report,
-                                    parallel=parallel_request is not None)
+            if receipt.get("outcome") == "success":
+                self._retire_terminal(arm, receipt, report, parallel_request)
             completed.append(sched.receipt_id(arm))
             if parallel_request is None:
                 sched.write_checkpoint(self.root, plan, completed)
@@ -453,19 +455,30 @@ class BackgroundSupervisor:
         if parallel_request is None:
             sched.write_checkpoint(self.root, plan, completed)
 
+    def _retire_terminal(self, arm, receipt, report, parallel_request):
+        if not report.get("retention_container_id"):
+            return
+        from .px_retention import retire_finished_arm
+        try:
+            retire_finished_arm(self.root, arm, receipt, report,
+                                parallel=parallel_request is not None)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            # A durable terminal result is not invalidated by maintenance.
+            logging.warning("PX scratch retirement deferred: %s", exc)
+
     def _retire_superseded(self, arm, receipt):
         if receipt.get("attempt") != 2:
             return
-        from .px_attempt_retention import retire
+        from .px_attempt_retention import retire, DELETE_MODE
         name = f"{arm['tool_id']}-{arm['alias']}.attempt-001"
         try:
-            result = retire(self.root, apply=True, only=name)
+            result = retire(self.root, apply=True, only=name, mode=DELETE_MODE)
             if result["skipped"]:
-                logging.warning("PX attempt archival deferred: %s", result["skipped"])
+                logging.warning("PX attempt scratch deletion deferred: %s", result["skipped"])
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
             # A cleanup refusal must not invalidate a terminal scientific
             # receipt or block subsequent arms. The operator can retry it.
-            logging.warning("PX attempt archival deferred: %s", exc)
+            logging.warning("PX attempt scratch deletion deferred: %s", exc)
 
     def _prepare_retry(self, arm, prior, expected_attempt):
         """Fail closed unless the prior receipt authorizes exactly this retry."""

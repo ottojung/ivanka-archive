@@ -44,6 +44,8 @@ seven-way gate is not optional or deferred.
 
 | [021 — alignment and RAM qualification](021-alignment-ram-qualification.md) | Strict all-r weighted P0 / unweighted P1 covered alignment; 17-tool per-truth synthetic admission; complete-row RAM bounds/dominance; incomplete RAM deferred to P3 | **Binding now; P0 reopened; P1 deferred; historical timing and alignment floors superseded** |
 
+| [022 — opt-in benchmark artifact retention](022-opt-in-benchmark-artifact-retention.md) | Explicit per-arm allowlist, sealed metric evidence, standalone historical cleanup | **Binding; no generic file extension retention** |
+
 ## Rules for changes and claims
 
 - **Score the right output.** The biological reconstruction target is

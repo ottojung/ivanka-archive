@@ -29,14 +29,15 @@ INTERMEDIATE_CSV = {
     "aligned.csv", "unstitched_aligned.csv",
     "remap.csv", "unstitched_remap.csv",
 }
-FINAL_EXTENSIONS = {".csv", ".fasta", ".fa", ".json", ".log"}
-NATIVE_FILES = frozenset({"contigs.fasta", "seeds.fasta", "assembler.log"})
+try:
+    from benchmarks.retention_policy import allowed, POLICY, NATIVE_FILES, SCIENTIFIC
+except ImportError:
+    from retention_policy import allowed, POLICY, NATIVE_FILES, SCIENTIFIC
 # Visual outputs are never scientific evidence, at any nesting depth. PDFs are
 # included alongside raster/vector plots and page-layout figures.
 VISUAL_EXTENSIONS = frozenset({".png", ".svg", ".jpg", ".jpeg", ".gif",
                                ".webp", ".bmp", ".tif", ".tiff", ".avif",
                                ".eps", ".pdf"})
-PRESERVED_SUBDIRS = {"coverage_maps", "resistance_reports"}
 ARM_NAMES = {"iva", "ivanka", "haploflow", "megahit",
              "abyss", "spades", "velvet"}
 # Disposable read-level/al/index inputs. The check is applied to the logical
@@ -178,13 +179,11 @@ def content_sha256(path):
 
 
 def _retained(name):
-    logical = logical_name(name)
-    if (logical in INTERMEDIATE_CSV or logical in {"temp.fasta", "temp.fa"}
-            or re.fullmatch(r"(?:nuc_read_counts|alignments|unstitched_alignments)[^/]*\.csv", logical)):
-        return False
-    if Path(logical).suffix.lower() in DISPOSABLE_SUFFIXES:
-        return False
-    return Path(logical).suffix.lower() in FINAL_EXTENSIONS
+    # Only scientific products may be promoted from container scratch;
+    # controller receipts/logs must originate in the arm root.
+    return (allowed(name) and
+            (logical_name(name) in SCIENTIFIC
+             or name.endswith(".zst.meta.json") and name[:-14] in SCIENTIFIC))
 
 
 def _safe_existing(dst, src):
@@ -223,7 +222,7 @@ def native_artifacts(arm, *, include_scratch=True):
         if not origin.exists():
             continue
         for directory in sorted(origin.glob("assembly_*")):
-            if directory.is_symlink() or not directory.is_dir():
+            if not re.fullmatch(r"assembly_[A-Za-z0-9_.-]+", directory.name) or directory.is_symlink() or not directory.is_dir():
                 raise RetentionGateError("unsafe native assembly directory")
             for name in sorted(NATIVE_FILES):
                 path = directory / name
@@ -271,14 +270,7 @@ def _promotion_plan(arm):
                     target = arm / ("scratch_" + item.name)
             _safe_existing(target, item)
             chosen.append((item, target))
-        elif item.is_dir() and item.name in PRESERVED_SUBDIRS:
-            target = arm / item.name
-            if target.exists() or target.is_symlink():
-                target = arm / ("scratch_" + item.name)
-                if target.exists() or target.is_symlink():
-                    raise ValueError(f"conflicting metrics directory: {target}")
-            chosen.append((item, target))
-        elif item.is_dir() and item.name.startswith("assembly_"):
+        elif item.is_dir() and re.fullmatch(r"assembly_[A-Za-z0-9_.-]+", item.name):
             directory = arm / item.name
             if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
                 raise ValueError(f"unsafe retained native assembly directory: {directory}")
@@ -329,6 +321,71 @@ def _discard_scratch(arm):
         return False
     shutil.rmtree(scratch)
     return True
+
+
+def verify_policy_evidence(evidence, evidence_path, root):
+    """No unknown receipt dependency may be silently discarded."""
+    if not allowed(evidence_path.relative_to(root).as_posix()):
+        raise RetentionGateError("terminal receipt not allowlisted")
+    for name, record in evidence.get("metrics", {}).get("outputs", {}).items():
+        if record.get("sha256") is not None and not allowed(name):
+            raise RetentionGateError("unlisted scored output: " + name)
+    for name in evidence.get("native_outputs", {}):
+        if not allowed(name):
+            raise RetentionGateError("unlisted native evidence: " + name)
+    for name in evidence["source_hashes"]:
+        path = root / name
+        if path.is_relative_to(root) and path.is_file() and not allowed(name):
+            raise RetentionGateError("unlisted local source evidence: " + name)
+
+
+def deletion_plan(arm):
+    """Inventory *all* files, not just scratch, without following symlinks."""
+    arm = Path(arm)
+    if arm.resolve() != arm or not arm.is_dir():
+        raise RetentionGateError("noncanonical cleanup root")
+    files, directories = [], []
+    for parent, dirs, names in os.walk(arm, topdown=True, followlinks=False):
+        for name in list(dirs):
+            p = Path(parent) / name
+            if p.is_symlink():
+                dirs.remove(name)
+                files.append(p)
+            else:
+                directories.append(p)
+        for name in names:
+            p = Path(parent) / name
+            if p.is_symlink():
+                files.append(p)
+            elif not p.is_file():
+                raise RetentionGateError("special file in terminal arm: " + str(p))
+            elif not allowed(p.relative_to(arm).as_posix()):
+                files.append(p)
+    return files, sorted(directories, key=lambda p: -len(p.parts))
+
+
+def prune_unlisted(arm, *, container_dead):
+    arm = Path(arm).resolve()
+    if container_dead() is not True:
+        raise RetentionGateError("container has not terminated")
+    files, directories = deletion_plan(arm)
+    removed, allocated = 0, 0
+    for p in files:
+        if p.parent.resolve() != p.parent:
+            raise RetentionGateError("cleanup parent changed")
+        st = p.lstat()
+        # Do not count hardlinked files as reclaimed storage.
+        allocated += st.st_blocks * 512 if st.st_nlink == 1 else 0
+        p.unlink()
+        removed += 1
+    for p in directories:
+        if not any(p.iterdir()):
+            p.rmdir()
+    remaining, _ = deletion_plan(arm)
+    if remaining:
+        raise RetentionGateError("post-retirement policy audit failed")
+    return {"policy": POLICY, "removed_unlisted_files": removed,
+            "removed_unlisted_allocated_bytes": allocated, "policy_verified": True}
 
 
 def retain_arm(arm):
@@ -599,8 +656,33 @@ def compress_retained_tables(arm, *, evidence, container_dead, root=None):
     return report
 
 
+def preserve_mapping_diagnostics(arm, source_hashes):
+    """Retain a small source-bound aggregate, never the SAM itself."""
+    from benchmarks.assembler_bench.sam_metrics import summarize_sam
+    arm = Path(arm)
+    target = arm / "mapping_diagnostics.json"
+    sidecar = arm / "mapping_diagnostics.json.sha256"
+    if target.exists() or target.is_symlink() or sidecar.exists() or sidecar.is_symlink():
+        previous = _load_sealed_evidence(target, source_hashes)
+        if not isinstance(previous.get("mapping"), dict):
+            raise RetentionGateError("invalid mapping diagnostic seal")
+        return
+    sam = arm / "scratch" / "temp.sam"
+    frame = sam.with_name(sam.name + ".zst")
+    if not sam.is_file() and not frame.is_file():
+        return
+    if sam.is_symlink() or frame.is_symlink():
+        raise RetentionGateError("unsafe SAM diagnostic source")
+    mapping = summarize_sam(sam)
+    # A failed or incomplete SAM has an explicit invalid result. Do not
+    # manufacture a numerical value for that case.
+    seal_terminal_evidence(arm, {"metrics": {"outputs": {}},
+                                 "mapping": mapping}, source_hashes,
+                           name=target.name)
+
+
 def terminal_retire(arm, *, evidence_path, container_dead, source_hashes=None,
-                    archive_scratch=False, compress_tables=True):
+                    compress_tables=True):
     """Common fail-closed terminal scratch retirement policy.
 
     Deletion happens only after the container is observed dead, terminal
@@ -608,7 +690,7 @@ def terminal_retire(arm, *, evidence_path, container_dead, source_hashes=None,
     and every scored retained file still matches its sealed digest. A failure
     receipt is sufficient evidence for a failed arm: its logs and final data
     are preserved while disposable scratch and visuals are still reclaimed.
-    No full scratch archive is created unless a caller explicitly opts in.
+    Disposable scratch is never archived by routine terminal retirement.
     """
     arm = Path(arm)
     if arm.is_symlink() or not arm.is_dir():
@@ -620,6 +702,7 @@ def terminal_retire(arm, *, evidence_path, container_dead, source_hashes=None,
     evidence_path = _assert_inside(evidence_path, root)
     _assert_inside(Path(str(evidence_path) + ".sha256"), root)
     evidence = _load_sealed_evidence(evidence_path, source_hashes)
+    verify_policy_evidence(evidence, evidence_path, root)
     native_count = verify_native_artifacts(arm, evidence, include_scratch=True)
     report = {"scratch_present": (arm / "scratch").exists(),
               "retired": False, "promoted": [], "verified_outputs": 0,
@@ -635,6 +718,8 @@ def terminal_retire(arm, *, evidence_path, container_dead, source_hashes=None,
             # Still gated by the dead probe and sealed receipt checked above.
             report["compression"] = compress_retained_tables(
                 arm, evidence=evidence, container_dead=dead, root=root)
+        report.update(prune_unlisted(root, container_dead=lambda: (
+            container_dead() if callable(container_dead) else container_dead)))
         return report
     promoted = []
     try:
@@ -643,11 +728,7 @@ def terminal_retire(arm, *, evidence_path, container_dead, source_hashes=None,
         if "metrics" in evidence:
             report["verified_outputs"] = _verify_metrics(
                 evidence["metrics"], root)
-        if archive_scratch:
-            archive = arm / "scratch.tar.gz"
-            _assert_inside(archive, root)
-            shutil.make_archive(str(archive)[:-7], "gzip", arm / "scratch")
-            report["archived"] = True
+        preserve_mapping_diagnostics(arm, source_hashes)
         report["retired"] = _discard_scratch(arm)
     except Exception:
         # Never leave a half-promoted arm: put final files back in scratch.
@@ -669,6 +750,11 @@ def terminal_retire(arm, *, evidence_path, container_dead, source_hashes=None,
         if "metrics" in evidence:
             report["verified_outputs"] = _verify_metrics(
                 evidence["metrics"], root)
+    report.update(prune_unlisted(root, container_dead=lambda: (
+        container_dead() if callable(container_dead) else container_dead)))
+    verify_native_artifacts(arm, evidence)
+    if "metrics" in evidence:
+        _verify_metrics(evidence["metrics"], root)
     return report
 
 

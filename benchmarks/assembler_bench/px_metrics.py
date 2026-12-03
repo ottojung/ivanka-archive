@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 
 from benchmarks.diagnostic_metrics import extract as extract_canonical
+from benchmarks.compressed_tables import logical_digest
 
 from . import exact_cache
 from . import px_cohort_scheduler as sched
@@ -130,7 +131,7 @@ def validate_exact_report(report, output_sha256, fastq_sha256):
             != exact_cache.SOURCE_SHA256
             or report.get("source_fastq_sha256") != reads
             or report.get("exact_coverage_sha256")
-            != sched.sha256_file(report.get("exact_coverage_csv", ""))):
+            != logical_digest(Path(report.get("exact_coverage_csv", "")))[0]):
         raise ValueError("exact-coverage source provenance disagrees")
     tracks = report.get("tracks")
     if not isinstance(tracks, dict) or any(track not in tracks for track in TRACKS):
@@ -169,8 +170,7 @@ def _exact_metric(report, output_sha256, fastq_sha256, lengths):
     if not isinstance(csv_sha, str) or not sched.SHA256.fullmatch(csv_sha):
         raise ValueError("exact-coverage CSV sha256 is required")
     if (csv_path is not None
-            and (not Path(csv_path).is_file()
-                 or sched.sha256_file(csv_path) != csv_sha)):
+            and logical_digest(Path(csv_path))[0] != csv_sha):
         raise ValueError("exact-coverage CSV does not match provenance")
     tracks = report.get("tracks")
     if not isinstance(tracks, dict) or any(track not in tracks for track in TRACKS):

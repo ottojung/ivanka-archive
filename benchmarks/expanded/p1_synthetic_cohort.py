@@ -10,7 +10,7 @@ import re
 from benchmarks.fail_closed_guard.binding import CID
 from benchmarks.fail_closed_guard.teardown import valid_proof, _inspected
 from benchmarks.retained_artifacts import (
-    RetentionGateError, seal_terminal_evidence, terminal_retire,
+    RetentionGateError, native_artifacts, seal_terminal_evidence, terminal_retire,
 )
 from .p1_full464_controller import sha256
 
@@ -86,7 +86,8 @@ def retain_terminal(folder, row, env, *, inspect=_inspected):
     else:
         raise RetentionGateError("nonterminal synthetic result")
     evidence.update(candidate=result, guard=guard,
-                    case_sha256=sha256(folder / "case.json"))
+                    case_sha256=sha256(folder / "case.json"),
+                    native_outputs=native_artifacts(folder))
     source = result["source_hashes"]
     receipt, _ = seal_terminal_evidence(folder, evidence, source)
     return terminal_retire(folder, evidence_path=receipt,

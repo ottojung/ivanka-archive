@@ -3,14 +3,29 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shutil
+import subprocess
 import time
 
 from .micall_checkpoint import existing_case
+from benchmarks.retained_artifacts import (
+    native_artifacts, seal_terminal_evidence, terminal_retire, content_sha256,
+)
 
 
-def prune_case(root, row, images, truth):
-    """Validate every arm before removing scratch from successful ones."""
+def exact_absence(cid):
+    """Only Podman's exact-ID absence status is authoritative."""
+    if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{64}", cid):
+        return False
+    try:
+        probe = subprocess.run(["podman", "container", "exists", cid],
+                               capture_output=True, timeout=15, check=False)
+        return probe.returncode == 1
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def prune_case(root, row, images, truth, *, dead=exact_absence):
+    """Validate committed results and exact detached-container absence."""
     identifier = row["id"]
     if not re.fullmatch(r"[a-z0-9_-]+", identifier):
         raise ValueError("invalid benchmark case identifier")
@@ -23,13 +38,37 @@ def prune_case(root, row, images, truth):
         raise ValueError("mismatched committed case checkpoint")
     cleaned = 0
     for name, result in row["results"].items():
-        scratch = folder / name / "scratch"
-        if result["status"] != "success" or not scratch.exists():
-            continue  # Failed arms retain exploratory scratch for diagnosis.
+        arm = folder / name
+        scratch = arm / "scratch"
+        if not scratch.exists():
+            continue
         if not scratch.is_dir() or scratch.is_symlink():
             raise ValueError("scratch is not a real directory")
-        shutil.rmtree(scratch)
-        cleaned += 1
+        cid = result.get("terminal_container_id")
+        if (result.get("podman_stage") != "complete"
+                or not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{64}", cid)
+                or not dead(cid)):
+            continue  # Historical or unproved teardown is not deletion authority.
+        if result["status"] == "success":
+            final = result["final_dominant"]
+            if final["source_output"] != "conseq.csv":
+                continue  # Never remove a path named in an immutable legacy receipt.
+            evidence = {"metrics": {"outputs": {"conseq.csv": {
+                "sha256": final["conseq_csv_sha256"]}}}}
+        elif result["status"] == "failed":
+            evidence = {"failure": {"error": result.get("error"),
+                                    "exit_code": result.get("exit_code")}}
+        else:
+            continue
+        source = {"execution": content_sha256(arm / "execution.json"),
+                  "matrix": content_sha256(folder / "matrix.json"), "cid": cid}
+        evidence.update(candidate=result, native_outputs=native_artifacts(arm))
+        seal = arm / "terminal_evidence.json"
+        if not seal.exists() and not seal.is_symlink():
+            seal_terminal_evidence(arm, evidence, source)
+        retired = terminal_retire(arm, evidence_path=seal, source_hashes=source,
+                                  container_dead=lambda cid=cid: dead(cid))
+        cleaned += int(retired["retired"])
     return cleaned
 
 

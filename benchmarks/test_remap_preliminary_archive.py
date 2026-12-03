@@ -27,7 +27,6 @@ class RemapPreliminaryArchiveTests(unittest.TestCase):
         self.attempt = self.root/"remap/attempts"/("R002-20261130T000000Z-"+run_id)
         self.attempt.mkdir(parents=True)
         self.table = self.attempt/"prelim.csv"
-        self.table.write_bytes(b"position,depth\n"+b"1,12345\n"*200000)
         self.final = self.attempt/"conseq.csv"
         self.final.write_text("consensus")
         logs = self.attempt/"logs"
@@ -69,6 +68,8 @@ class RemapPreliminaryArchiveTests(unittest.TestCase):
         with patch.object(px_retention,"_observed_dead",return_value=True):
             self.assertIsNotNone(px_retention.retire_published_remap(
                 self.root,self.arm,self.attempt,self.receipt))
+        # Emulate a historical run made before default-deny retention.
+        self.table.write_bytes(b"position,depth\n"+b"1,12345\n"*200000)
         self.seal = self.attempt/"terminal_evidence.json"
         lease.acquire(self.root,"pilot","pilot",cid=self.cid)
         lease.release(self.root,"pilot",cid=self.cid,proof=self.teardown)

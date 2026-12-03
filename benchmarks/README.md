@@ -82,34 +82,26 @@ review interface is published.
 
 ## Retained artifacts (no persistent MiCall scratch)
 
-Each MiCall arm runs with `--keep_scratch` only so the native MiCall final
-CSV and FASTA products are available for verification. Once MiCall stops and
-`score_outputs` has extracted every reported metric, `retained_artifacts.py`
-**moves** final CSVs (including `nuc.csv`, `conseq.csv`, coverage and contig
-reports), terminal genome FASTAs, coverage plots and final coverage map
-folders into the arm's permanent output directory. It then removes the
-entire `scratch/` tree, including very large read-level `remap.csv`,
-`aligned.csv`, SAM/Bowtie indexes, temporary FASTQs and intermediate files.
-Any differing pre-existing final CSV is preserved *alongside* the original
-as `scratch_<filename>`; the final file is never overwritten. Failed arms
-retain Podman stderr/stdout, in-container timing and recorded diagnostics;
-all results JSONL, summaries, immutable qualifications and input manifests
-remain untouched. This cleanup happens outside the measured container
-runtime, and does not affect reference-blind assembly or the scoring rules.
+Every completed benchmark arm is filtered by the explicit opt-in list
+in `retention_policy.py`, not by file extension. Scientific finals and
+native contigs are promoted, exact output digests and teardown are
+verified, mapping diagnostics are sealed, and every unlisted file is
+deleted from the entire arm directory. Named records and immutable original
+inputs/campaign ledgers are retained. Unknown ownership fails closed.
+See [Intent 022](../docs/intents/022-opt-in-benchmark-artifact-retention.md)
+for the metric dependency audit and policy.
 
-Historical result artifacts (but not source workspaces or original FASTQs)
-can be cleaned with a dry-run preview followed by explicit application:
+Historical cleanup accepts an arm or run path:
 
 ```sh
-python3 benchmarks/retained_artifacts.py --workspace /workspace
-python3 benchmarks/retained_artifacts.py --workspace /workspace --apply
+python3 -m benchmarks.clean_run /path/to/run
+python3 -m benchmarks.clean_run /path/to/run --apply
 ```
 
-The scanner only finds directories containing a `results.jsonl` evidence
-file and only removes `scratch` beneath known run/sample/assembler folders.
-Scientific output hashes in existing result JSONL can be checked against the
-promoted permanent files after cleanup. A conflict in an alternate preserved
-artifact is an error, not a reason to overwrite data.
+The default is a read-only plan. Apply emits per-arm cleanup/refusal
+records and a summary. It does not force deletion of unverified attempts
+or rewrite immutable receipts. This work is outside measured container
+runtime.
 
 
 ## Canonical MiCall fork and upstream write safety

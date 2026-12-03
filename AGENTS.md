@@ -273,8 +273,17 @@ results; avoid retaining regenerable build and transfer intermediates.
   disposable cache. Before retiring a cache or transfer artifact, prove it
   is regenerable, no live process uses it, and no unique evidence is lost;
   record exact paths, identity/provenance and measured reclaimed bytes.
-- Benchmark scratch retirement requires the existing worker and evidence
-  guards. Preserve ambiguous or unresolved attempts; do not remove frozen
+- Benchmark artifact retention is default deny across the entire terminal
+  arm directory, using the only allowlist in `benchmarks/retention_policy.py`
+  ([Intent 022](docs/intents/022-opt-in-benchmark-artifact-retention.md)).
+  No generic extensions or directory retention, no automatic scratch
+  archives. Historical cleanup uses `python3 -m benchmarks.clean_run RUN_PATH --apply`.
+  Benchmark scratch retirement requires the existing worker and evidence
+  guards. For every proven-dead terminal attempt (including pilots and
+  retryable failures), preserve final scientific/native outputs, extracted
+  diagnostics and receipts, then delete regenerable scratch rather than
+  creating scratch archives. Preserve ambiguous or unresolved ownership;
+  do not remove frozen
   artifacts, substitute receipts, rerun successful arms, or bypass the shared
   worker lock. Under [Intent 018](docs/intents/018-no-free-space-admission.md),
   no available-space check or threshold gates benchmark execution or builds,

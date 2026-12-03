@@ -15,23 +15,27 @@ def retain_completed(folder, row, env, *, inspect=_inspected):
     proof = guard.get("teardown") or {}
     cid = proof.get("cid", "")
     result = row["result"]
-    if (guard.get("status") != "completed" or result.get("status") != "success"
-            or not CID.fullmatch(cid) or not valid_proof(proof, cid)
-            or result.get("container_dead") is not True):
+    if not CID.fullmatch(cid) or not valid_proof(proof, cid):
         raise RetentionGateError("physical terminal guard not proven")
-    if "conseq.csv" not in result["output_sha256"]:
-        raise RetentionGateError("physical scored output missing")
+    if result.get("status") == "success":
+        if guard.get("status") != "completed" or result.get("container_dead") is not True:
+            raise RetentionGateError("physical successful guard not completed")
+        if "conseq.csv" not in result["output_sha256"]:
+            raise RetentionGateError("physical scored output missing")
+        evidence = {"metrics": {"outputs": {name: {"sha256": digest}
+                                  for name, digest in result["output_sha256"].items()}}}
+    elif result.get("status") == "failed":
+        evidence = {"failure": {"error": result.get("error"),
+                                "exit_code": result.get("exit_code")}}
+    else:
+        raise RetentionGateError("nonterminal physical result")
     source = result["source_hashes"]
-    metrics = {"outputs": {name: {"sha256": digest}
-                           for name, digest in result["output_sha256"].items()}}
     # Check the exact pinned-store CID, not a possibly recycled container name.
     def dead():
         return inspect(env, cid) is False
     if not dead():
         raise RetentionGateError("physical candidate still exists")
-    evidence, _ = seal_terminal_evidence(folder, {
-        "metrics": metrics, "candidate": result, "guard": guard,
-        "native_outputs": native_artifacts(folder),
-    }, source)
+    evidence.update(candidate=result, guard=guard, native_outputs=native_artifacts(folder))
+    evidence, _ = seal_terminal_evidence(folder, evidence, source)
     return terminal_retire(folder, evidence_path=evidence,
                            container_dead=dead, source_hashes=source)

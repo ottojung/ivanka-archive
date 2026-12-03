@@ -17,7 +17,11 @@ progress.
 
 Keep source and image identity checks, exclusive worker ownership, existing
 CPU, RAM and wall-time rules, scientific criteria and immutable evidence.
-Clean disposable scratch promptly after each run and handle actual I/O errors
+Clean disposable scratch promptly after each proven-dead terminal run,
+including failed and retryable attempts. Extract diagnostics and retain
+final scientific/native outputs, inputs, logs and receipts; delete regenerable
+intermediates instead of archiving them. Unproven ownership remains fail-closed.
+Handle actual I/O errors
 (including ENOSPC) explicitly; never fabricate a result or overwrite an
 earlier receipt. Actual I/O failure is not evidence of an assembler's
 scientific inferiority. Retrying after remediation must preserve provenance.

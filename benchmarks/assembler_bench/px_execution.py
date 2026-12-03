@@ -243,6 +243,7 @@ def run_guarded(registry, baseline, arm, case, output_dir, operate,
     report["runner_receipt_sha256"] = state.get("log_sha256")
     cleanup = state.get("pilot_cleanup")
     if (isinstance(cleanup, dict) and "pilot_cleanup_error" not in state
+            and cleanup.get("fresh_absence_check") is True
             and sched.SHA256.fullmatch(cleanup.get("pilot_container_id") or "")):
         report["retention_container_id"] = cleanup["pilot_container_id"]
     report["peak_rss"] = state.get("peak_rss")

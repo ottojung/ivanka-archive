@@ -316,6 +316,13 @@ class RemapDispatch:
             return {"outcome": "deferred",
                     "blockers": list(result.get("blockers", []))}
         receipt = json.loads((attempt_dir / "receipt.json").read_bytes())
+        if receipt.get("status") == "failed":
+            try:
+                from .px_retention import retire_failed_remap
+                retire_failed_remap(self.root, arm, attempt_dir, receipt,
+                                    parallel=parallel_request is not None)
+            except Exception:
+                logging.exception("PX failed remap scratch retirement deferred for %s", alias)
         if (receipt.get("status") == "failed"
                 and receipt.get("failure_reason")
                 in sched.REMAP_INFRA_FAILURE_REASONS):

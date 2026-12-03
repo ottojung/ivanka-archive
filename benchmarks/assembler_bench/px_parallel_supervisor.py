@@ -147,17 +147,10 @@ def execute_arm(supervisor, arm, plan, request, fingerprint):
                     return outcome
                 if completed != [sched.receipt_id(arm)]:
                     raise ValueError("parallel arm returned no verified terminal identity")
-                # The guarded runner has returned, including Slot.__exit__.
-                # Still own the per-arm lock and shared barrier. This
-                # maintenance path independently refuses outstanding claims.
-                if arm["tool_id"] == sched.REMAP_TOOL_ID:
-                    from .remap_preliminary_archive import after_parallel_terminal
-                else:
-                    from .px_failure_diagnostic_archive import after_parallel_terminal
-                after_parallel_terminal(root, arm)
-                if arm["tool_id"] != sched.REMAP_TOOL_ID:
-                    from .px_success_diagnostic_archive import after_parallel_terminal as archive_success
-                    archive_success(root, arm)
+                # The ordinary terminal runner has already extracted and
+                # sealed measurements and applied default-deny retirement.
+                # Historical archive tools are explicit migration utilities,
+                # never a post-execution storage policy.
                 return "finished"
     except GuardExceeded as exc:
         if exc.reason in PRELAUNCH:

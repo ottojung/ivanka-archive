@@ -249,8 +249,9 @@ def run_detached(command: list[str], stdout, stderr, remaining: float):
         removed = retry_read_or_remove(["podman", "rm", cid], lock=True)
         if removed.returncode:
             raise RuntimeError("Podman explicit removal failed")
-        cid = None
-        return SimpleNamespace(returncode=container_exit, stage="complete")
+        completed_cid, cid = cid, None
+        return SimpleNamespace(returncode=container_exit, stage="complete",
+                               container_id=completed_cid)
     except (subprocess.TimeoutExpired, TimeoutError, OSError, RuntimeError, ValueError) as exc:
         if stage == "create" and isinstance(exc, subprocess.TimeoutExpired):
             timed_out_create = True

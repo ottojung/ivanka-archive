@@ -5,7 +5,7 @@ protected and never removed. Disposable scratch and known disposable scratch
 archives may be reclaimed only after diagnostics are complete, final MAX is
 preserved outside scratch, and hashes are revalidated immediately before
 deletion. Proven-dead terminal failures retain their final files and logs; infrastructure
-stops and unproven teardown preserve scratch. Storage is accounted from real
+stops with unproven teardown preserve scratch. Storage is accounted from real
 measurements, never from an invented project ceiling; measured usage is never
 a licence to discard evidence.
 Lossless table compression is inherited from the common ``terminal_retire``
@@ -20,7 +20,8 @@ import subprocess
 from pathlib import Path
 
 from benchmarks.retained_artifacts import (
-    _promotion_plan, promote_finals, remove_visuals, seal_terminal_evidence, terminal_retire)
+    _promotion_plan, native_artifacts, promote_finals, remove_visuals,
+    seal_terminal_evidence, terminal_retire)
 
 from . import exploratory_space
 from . import px_cohort_scheduler as sched
@@ -148,8 +149,7 @@ def retire_finished_arm(root, arm, receipt, report, *, parallel=False):
     log_hash = report.get("runner_receipt_sha256")
     if (not sched.SHA256.fullmatch(cid or "")
             or not sched.SHA256.fullmatch(log_hash or "")
-            or receipt.get("runner_receipt_sha256") != log_hash
-            or is_infrastructure(receipt)):
+            or receipt.get("runner_receipt_sha256") != log_hash):
         return None
     output = arm_output_dir(root, arm)
     if (not output.is_dir() or output.is_symlink()
@@ -166,7 +166,7 @@ def retire_finished_arm(root, arm, receipt, report, *, parallel=False):
             raise ValueError("terminal PX receipt changed before retirement")
         source = {"receipt": sched.sha256_file(sched.receipt_path(root, arm)),
                   "launcher_log": log_hash, "launcher_container_id": cid}
-        evidence = {"launcher_container_id": cid}
+        evidence = {"launcher_container_id": cid, "native_outputs": native_artifacts(output)}
         if receipt["outcome"] == "success":
             if reclaimable_receipt(root, arm) != receipt:
                 raise ValueError("terminal PX results are not reclaimable")
@@ -178,6 +178,8 @@ def retire_finished_arm(root, arm, receipt, report, *, parallel=False):
             # verifies, without executing or changing any scientific measurement.
             from benchmarks.podman_full_micall import score_outputs
             evidence["metrics"] = score_outputs(output, None)
+            from .sam_metrics import public_diagnostics
+            evidence["public_diagnostics"] = public_diagnostics(output)
             if evidence["metrics"]["outputs"][sched.MAX_ARTIFACT].get("sha256") != receipt["output_sha256"]:
                 raise ValueError("terminal PX consensus differs from receipt")
         else:
@@ -318,6 +320,92 @@ def retire_published_remap(root, arm, attempt, receipt, *, parallel=False):
         if not seal.exists() and not seal.is_symlink():
             seal_terminal_evidence(attempt, evidence, sources)
         # Remap score recovery still requires the original plain conseq.csv.
+        return terminal_retire(attempt, evidence_path=seal, source_hashes=sources,
+                               container_dead=lambda: _observed_dead(root, cid),
+                               compress_tables=False)
+
+
+def retire_failed_remap(root, arm, attempt, receipt, *, parallel=False):
+    """Retire a failed local remap attempt only with its own exact proof.
+
+    Infrastructure failures need not be published, and must not acquire a
+    scientific score just to qualify for storage maintenance.
+    """
+    from . import remap_runner
+    from .remap_pilot_controller import RETENTION_SCHEMA
+    from fail_closed_guard.teardown import valid_proof
+    root, attempt = Path(root).resolve(), Path(attempt)
+    alias, run_id = arm["alias"], receipt.get("run_id")
+    if (receipt.get("status") != "failed" or receipt.get("alias") != alias
+            or receipt.get("score") is not None or receipt.get("seconds") is not None
+            or not receipt.get("failure_reason")
+            or not remap_runner.ALIAS.fullmatch(alias)
+            or not isinstance(run_id, str) or not remap_runner.RUN_ID.fullmatch(run_id)
+            or attempt.resolve() != attempt or not attempt.is_dir()
+            or attempt.parent != root / "remap" / "attempts"
+            or not attempt.name.startswith(alias + "-")
+            or not attempt.name.endswith("-" + run_id)
+            or receipt.get("inputs", {}).get("read_sha256") != arm["input_sha256"]):
+        return None
+    resource = receipt.get("resource") or {}
+    guard = receipt.get("guard_receipt") or {}
+    cid = guard.get("bound_cid") or ""
+    unmount = guard.get("unmount_proof") or {}
+    if (not sched.SHA256.fullmatch(cid)
+            or resource.get("guard_receipt") != guard
+            or resource.get("bound_cid") != cid
+            or guard.get("observation_ended") is not True
+            or not valid_proof(guard.get("teardown"), cid)
+            or unmount.get("pilot_container_id") != cid
+            or unmount.get("unmount_verified") is not True
+            or unmount.get("fresh_absence_check") is not True):
+        return None
+    with (root / ".global-worker.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, (fcntl.LOCK_SH if parallel else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        original = attempt / "receipt.json"
+        manifest = attempt / "retention.json"
+        if any(not p.is_file() or p.resolve() != p for p in (original, manifest)):
+            return None
+        if json.loads(original.read_bytes()) != receipt:
+            return None
+        payload = dict(receipt)
+        if payload.pop("receipt_sha256", None) != remap_runner.digest(payload):
+            return None
+        record = json.loads(manifest.read_bytes())
+        receipt_sha = sched.sha256_file(original)
+        if (record.get("schema") != RETENTION_SCHEMA
+                or record.get("attempt_dir") != str(attempt)
+                or record.get("receipt_sha256") != receipt_sha
+                or record.get("retained") is not True
+                or record.get("missing_logs") != {}
+                or record.get("log_integrity_failure") != {}):
+            return None
+        logs = record.get("logs")
+        if not isinstance(logs, dict) or not logs:
+            return None
+        for name, digest in logs.items():
+            path = attempt / "logs" / name
+            if (Path(name).name != name or path.resolve() != path
+                    or not path.is_file() or sched.sha256_file(path) != digest):
+                return None
+        if not _observed_dead(root, cid):
+            return None
+        sources = {"receipt": receipt_sha, "container": cid,
+                   "retention": sched.sha256_file(manifest)}
+        evidence = {"failure": receipt, "native_outputs": native_artifacts(attempt)}
+        outputs = {}
+        for name, key in (("conseq.csv", "conseq_csv_sha256"),
+                          ("conseq_all.csv", "conseq_all_csv_sha256")):
+            if receipt["outputs"].get(key) is not None:
+                outputs[name] = {"sha256": receipt["outputs"][key]}
+        if outputs:
+            evidence["metrics"] = {"outputs": outputs}
+        seal = attempt / "terminal_evidence.json"
+        if not seal.exists() and not seal.is_symlink():
+            seal_terminal_evidence(attempt, evidence, sources)
         return terminal_retire(attempt, evidence_path=seal, source_hashes=sources,
                                container_dead=lambda: _observed_dead(root, cid),
                                compress_tables=False)

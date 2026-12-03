@@ -81,7 +81,7 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(result["status"], "stopped")
             self.assertEqual(len(calls), 3)
             self.assertEqual(len(set(calls)), 3)
-            self.assertCountEqual(archived, calls)
+            self.assertEqual(archived, [])  # No automatic archive after terminal execution.
             self.assertEqual(len(result["completed"]), 3)
             self.assertEqual(result["remaining"], 2)
             self.assertEqual(len(checkpoint.call_args.args[2]), 3)
