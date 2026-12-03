@@ -1,3 +1,5 @@
+mod greedy;
+mod repeats;
 use super::{reads, repeated_fragment, sequence};
 
 #[test]
