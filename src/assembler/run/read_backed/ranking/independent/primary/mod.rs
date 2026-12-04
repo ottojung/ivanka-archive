@@ -4,6 +4,7 @@ use std::collections::HashSet;
 #[path = "primary_choice.rs"]
 mod choice;
 use choice::choose;
+mod density;
 
 fn repeated(seq: &[u8]) -> bool {
     let windows = seq.len().saturating_sub(K - 1);
@@ -38,7 +39,8 @@ pub(in super::super::super) fn prefer(
         return primary;
     }
     let masks = evidence::masks(contigs, reads, &eligible, None);
-    let best = choose(&masks, &eligible, primary);
+    let paired = choose(&masks, &eligible, primary);
+    let best = density::prefer(contigs, &masks, &eligible, paired);
     if best != primary {
         eprintln!("IVANKA_PRIMARY_COMPLETE_PAIR previous={primary} selected={best}");
     }
