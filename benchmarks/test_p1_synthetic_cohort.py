@@ -125,7 +125,12 @@ class PostScoreFailureTests(unittest.TestCase):
                 "hidden_truth_file": "hidden-truth/haplotypes.fasta"}))
             proof = {"cid": "d" * 64, "fresh_absence_check": True,
                      "container_removed": True}
-            guarded = {"status": "completed", "result": {"teardown": proof}}
+            observations = {"complete_tree_samples": 10,
+                            "tree_samples_with_positive_reread": 1,
+                            "positive_reread_member_observations": 2,
+                            "max_reread_members_in_one_sample": 2}
+            guarded = {"status": "completed", "result": {
+                "teardown": proof, "rss_reread_observations": observations}}
             with (patch.object(runner, "verify_case_hashes", return_value=hashes),
                   patch.object(runner, "candidate_source_hashes", return_value={}),
                   patch.object(runner, "_public_diagnostics", return_value={}),
@@ -140,4 +145,6 @@ class PostScoreFailureTests(unittest.TestCase):
             self.assertEqual(row["result"]["status"], "failed")
             self.assertIsNone(row["result"]["score"])
             self.assertEqual(row["guard"]["teardown"], proof)
+            self.assertEqual(row["guard"]["rss_reread_observations"], observations)
+            self.assertEqual(json.loads((root/"out/case.json").read_text()), row)
             self.assertEqual(c.terminal_cid(row), proof["cid"])

@@ -18,7 +18,7 @@ def audit_event(path, event):
 
 def _result(binding, peak, teardown, teardown_error=None, attestation=None,
             identity_observation=None, disk_observation=None, natural_exit=None,
-            sample_gap=None):
+            sample_gap=None, rss_reread_observations=None):
     result = {"peak_rss": peak, "cid": binding.get("cid"), "teardown": teardown,
                "enforcement": "userspace_observed", "kernel_enforcement": False}
     # Only a caller that actually ran the bound whole-container sampler may
@@ -42,6 +42,8 @@ def _result(binding, peak, teardown, teardown_error=None, attestation=None,
         result["natural_exit"] = natural_exit
     if sample_gap is not None:
         result["sample_gap"] = sample_gap
+    if rss_reread_observations is not None:
+        result["rss_reread_observations"] = dict(rss_reread_observations)
     return result
 
 
@@ -116,6 +118,12 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     natural_exit = None
     sample_gap = None
     disk_observation = None
+    rss_reread_observations = ({
+        "complete_tree_samples": 0,
+        "tree_samples_with_positive_reread": 0,
+        "positive_reread_member_observations": 0,
+        "max_reread_members_in_one_sample": 0,
+    } if rss_fn is None else None)
     cid = binding.get("cid")
 
     def deadline_expired():
@@ -142,7 +150,7 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
             binding, peak, teardown, teardown_error=exc.teardown_error,
             attestation=attestation, identity_observation=last_identity,
             disk_observation=disk_observation, natural_exit=natural_exit,
-            sample_gap=sample_gap)
+            sample_gap=sample_gap, rss_reread_observations=rss_reread_observations)
         # A failed readiness check can observe a marker which is atomically
         # replaced before the attempt finishes. Keep that original observation.
         withdrawal = getattr(exc, "watchdog_withdrawal", None)
@@ -248,6 +256,19 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
                     if not running():
                         break
                 raise
+            if rss_reread_observations is not None:
+                # Count only members of a complete, identity-verified RSS
+                # sample. Neither an omitted member nor an incomplete tree
+                # contributes a recovered observation.
+                recovered = sum(table[p].get("rss_reread") == "positive_same_identity"
+                                and type(table[p].get("rss")) is int and table[p]["rss"] > 0
+                                for p in group)
+                stats = rss_reread_observations
+                stats["complete_tree_samples"] += 1
+                stats["tree_samples_with_positive_reread"] += int(recovered > 0)
+                stats["positive_reread_member_observations"] += recovered
+                stats["max_reread_members_in_one_sample"] = max(
+                    stats["max_reread_members_in_one_sample"], recovered)
             peak = used if peak is None else max(peak, used)
             if used > limit:
                 event = {"schema": "ivanka.fail-closed-guard.v1",
@@ -289,4 +310,5 @@ def watch_bound(binding, *, limit, wall_seconds, running, snapshot, measure,
     return _result(binding, peak, teardown, attestation=attestation,
                    identity_observation=last_identity,
                    disk_observation=disk_observation,
-                   natural_exit=natural_exit, sample_gap=sample_gap)
+                   natural_exit=natural_exit, sample_gap=sample_gap,
+                   rss_reread_observations=rss_reread_observations)

@@ -308,6 +308,8 @@ GUARD_DIAGNOSTIC_AMENDMENT = "7623b9add869b3d28d9515e9f2743a6ad5710b9d"
 # The non-anchor exited-member sampler is a separately reviewed source
 # amendment. The deployed observer still has its own immutable identity.
 GUARD_EXITED_MEMBER_AMENDMENT = "cdd8f75db3729b3f11015c9b899c274f23604935"
+GUARD_RSS_REREAD_AMENDMENT = "d7caf05471b68f240ba9e0aa7a2f5022bf0ddd71"
+GUARD_RSS_REREAD_OBSERVATION_AMENDMENT = "f63d4867324b6d6a2d83dad8db0bf8bdf56b4f88"
 REVIEWED_GUARD_DIGESTS = {
     "watchdog": ("fail_closed_guard/watchdog.py",
                      "a35a5f4fec6ada1c30295f7c196e565f3134b3a7eb86bf687930c0e314110894"),
@@ -316,13 +318,13 @@ REVIEWED_GUARD_DIGESTS = {
     "errors": ("fail_closed_guard/errors.py",
                      "4052b8542eb05aeff74544f1688a4bf8115a68da9542e790c1229199bc33b26b"),
     "tree": ("fail_closed_guard/tree.py",
-                     "877a6919312ad7d24e1342fc6292ea07b2e695f5eab1949ad8b434807eef4bfe"),
+                     "ced085f1f21d21b125d4757893d8b238b6b05eab63f4ed43af4f2646bd04c90d"),
     "proc": ("fail_closed_guard/proc.py",
-                     "b8f16747a557b8eb6d93ca0a1a4c4282ef2103647e947dd3b76b229985418cc1"),
+                     "ff64d4074bf6e9d79940ef472df905e264b06fe7b040ccfeca81183de6b40b1b"),
     "natural_exit": ("fail_closed_guard/natural_exit.py",
                      "9e7e4dda884896fa102e0d5af50d743780aa5617025698ea2574284b7af55daa"),
     "watch": ("fail_closed_guard/watch.py",
-              "edd49ec33ae55401860a2114f145dd1f24b510a96cce169d06ba90567dd4ec97"),
+              "59605452ec26db7df956d1a61c532227c53dca1539e0c30a2c2d140002b39ec9"),
     "watchdog_contract": ("fail_closed_guard/watchdog_contract.py",
                           "bc738ca590bc4d703a2440a6626570132dff9f8f05b1ea602685ec2683d34510"),
     "monitor": ("assembler_bench/exploratory_runtime/monitor.py",
@@ -368,6 +370,8 @@ def verify_guard_source_pins(bench_dir=None, *, parallel=False):
     return {"head": PARALLEL_GUARD_HEAD if parallel else REVIEWED_GUARD_HEAD, "digests": got,
             "diagnostic_amendment": GUARD_DIAGNOSTIC_AMENDMENT,
             "exited_member_amendment": GUARD_EXITED_MEMBER_AMENDMENT,
+        "rss_reread_amendment": GUARD_RSS_REREAD_AMENDMENT,
+        "rss_reread_observation_amendment": GUARD_RSS_REREAD_OBSERVATION_AMENDMENT,
             "prospective": True, "deployed": False}
 
 
@@ -1580,6 +1584,9 @@ def run_case(*, case_id, role, case_dir, destination, image, commit, timer,
             "heartbeat": "guard_owned_real_emitter",
         },
     }
+    observation = ((guard_result or {}).get("result") or {}).get("rss_reread_observations")
+    if observation is not None:
+        row["guard"]["rss_reread_observations"] = observation
     if calibration_binding is not None:
         row["calibration"] = calibration_binding
     atomic_json(dest / "case.json", row)

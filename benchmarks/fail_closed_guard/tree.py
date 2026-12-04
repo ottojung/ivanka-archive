@@ -55,6 +55,7 @@ def failure_detail(pid, record, scope):
             "pgid": record.get("pgid"), "starttime": record.get("starttime"),
             "state": record.get("state"), "exit_proven": record.get("exit_proven"),
             "rss_present": record.get("rss") is not None,
+            "rss_reread": record.get("rss_reread"),
             "stat_first_error": record.get("stat_first_error"),
             "stat_second_error": record.get("stat_second_error"),
             "status_error": record.get("status_error"),

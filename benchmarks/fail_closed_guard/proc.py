@@ -28,6 +28,45 @@ def _stat(entry):
     return after[0], int(after[1]), int(after[2]), int(after[19])
 
 
+def _status_rss(entry):
+    for line in (entry / "status").read_text().splitlines():
+        if line.startswith("VmRSS:"):
+            parts = line.split()
+            if len(parts) == 3 and parts[1].isdigit() and parts[2] == "kB":
+                return int(parts[1]) * 1024
+            return None
+    return None
+
+
+def _reread_rss(entry, record, first, second):
+    """One bounded reread, only for a still-identical, live task.
+
+    Never turn a second missing/zero RSS, read error, PID reuse, namespace
+    or cgroup change into a usable sample. Preserve the original membership.
+    """
+    if (record["status_error"] is not None or record["pid_ns"] is None
+            or not record["cgroup"] or first[1:] != second[1:]
+            or second[0] in EXIT_STATES):
+        return
+    record["rss_reread"] = "unavailable"
+    try:
+        rss = _status_rss(entry)
+        if rss is None or rss <= 0:
+            return
+        third = _stat(entry)
+        if (third[1:] != first[1:] or third[0] in EXIT_STATES
+                or os.stat(entry / "ns" / "pid").st_ino != record["pid_ns"]
+                or (entry / "cgroup").read_text().strip() != record["cgroup"]):
+            record["rss_reread"] = "identity_changed"
+            record["structural_unavailable"] = True
+            return
+        record["rss"] = rss
+        record["state"] = third[0]
+        record["rss_reread"] = "positive_same_identity"
+    except (OSError, ValueError, IndexError) as exc:
+        record["rss_reread"] = type(exc).__name__
+
+
 def _record(entry):
     """Read one /proc entry, preserving every fact that could be read.
 
@@ -66,12 +105,7 @@ def _record(entry):
     except OSError as exc:
         record["cmdline_error"] = type(exc).__name__
     try:
-        for line in (entry / "status").read_text().splitlines():
-            if line.startswith("VmRSS:"):
-                parts = line.split()
-                if len(parts) >= 2 and parts[1].isdigit():
-                    record["rss"] = int(parts[1]) * 1024
-                break
+        record["rss"] = _status_rss(entry)
     except OSError as exc:
         record["status_error"] = type(exc).__name__
     try:
@@ -92,6 +126,8 @@ def _record(entry):
                 record["exit_proven"] = (
                     second[0] in EXIT_STATES and record["pid_ns"] is not None
                     and record["status_error"] is None)
+                if not record["exit_proven"]:
+                    _reread_rss(entry, record, first, second)
         except (OSError, ValueError, IndexError) as exc:
             # Diagnostic only. No error class is an exit proof; a later probe
             # may not skip a live or ambiguous RSS observation.

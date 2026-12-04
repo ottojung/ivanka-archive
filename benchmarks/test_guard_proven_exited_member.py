@@ -103,3 +103,89 @@ class ExitedMemberTests(unittest.TestCase):
         self.assertEqual(gap["attestation_error"],"identity_lost")
         self.assertIsNone(caught.exception.guard_result["peak_rss"])
         self.assertEqual(caught.exception.guard_result["teardown"],PROOF)
+
+    def test_missing_live_rss_reread_requires_positive_same_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = Path(tmp)/"101"
+            (entry/"ns").mkdir(parents=True)
+            (entry/"ns/pid").touch()
+            (entry/"cmdline").write_bytes(b"worker")
+            (entry/"cgroup").write_text("0::/unit\n")
+            first = ("R",100,100,111)
+            for rss,third,expected in (
+                (123*1024,first,123*1024),
+                (None,first,None),(0,first,None),
+                (123*1024,("R",100,100,112),None),
+                (123*1024,("Z",100,100,111),None),
+                (123*1024,("R",99,100,111),None),
+                (123*1024,FileNotFoundError(),None)):
+                with self.subTest(rss=rss,third=third), patch.object(proc,"_stat",side_effect=[first,first,third]), patch.object(proc,"_status_rss",side_effect=[None,rss]) as read:
+                    r = proc._record(entry)
+                    self.assertEqual(r["rss"],expected)
+                    self.assertFalse(r["exit_proven"])
+                    self.assertEqual(read.call_count,2)
+                    if expected is None:
+                        with self.assertRaises(GuardExceeded):
+                            tree.rss_bytes({100:record(100),101:r},{100,101},anchor_pid=100)
+                    else:
+                        self.assertEqual(tree.rss_bytes({100:record(100),101:r},{100,101},anchor_pid=100),1024+expected)
+            with patch.object(proc,"_stat",side_effect=[first,first]), patch.object(proc,"_status_rss",side_effect=PermissionError) as read:
+                self.assertIsNone(proc._record(entry)["rss"])
+                self.assertEqual(read.call_count,1)
+
+    def test_missing_live_rss_reread_rejects_changed_namespace_or_cgroup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = Path(tmp)/"101"
+            (entry/"ns").mkdir(parents=True)
+            (entry/"ns/pid").touch()
+            (entry/"cmdline").write_bytes(b"worker")
+            (entry/"cgroup").write_text("0::/unit\n")
+            first = ("R",100,100,111)
+            for change in ("namespace","cgroup"):
+                (entry/"cgroup").write_text("0::/unit\n")
+                def reread(change=change):
+                    if change == "namespace":
+                        (entry/"ns/pid").rename(entry/"ns/old")
+                        (entry/"ns/pid").touch()
+                    else:
+                        (entry/"cgroup").write_text("0::/other\n")
+                    return 123*1024
+                reads = iter([lambda:None,reread])
+                with self.subTest(change=change), patch.object(proc,"_stat",side_effect=[first,first,first]), patch.object(proc,"_status_rss",side_effect=lambda _, reads=reads:next(reads)()):
+                    r = proc._record(entry)
+                    self.assertIsNone(r["rss"])
+                    self.assertTrue(r["structural_unavailable"])
+                    self.assertEqual(r["rss_reread"],"identity_changed")
+
+    def test_successful_receipt_counts_only_complete_verified_rereads(self):
+        a=record(100)
+        bound=startup.bind(CID,100,a)
+        good={100:a,101:record(101,rss=2048,rss_reread="positive_same_identity"),
+              102:record(102,rss=None,state="Z",exit_proven=True),
+              200:record(200,pid_ns=999,ppid=1,rss_reread="positive_same_identity")}
+        good2={**good,101:record(101,rss=2048)}
+        tables=iter([good,good2])
+        states=iter([True,True,False])
+        result=watch.watch_bound(bound,limit=10000,wall_seconds=10,running=lambda:next(states),
+                  snapshot=lambda:next(tables),measure=lambda:None,stop=lambda _:PROOF,
+                  sleep=lambda _:None,strict_proof=True)
+        self.assertEqual(result["rss_reread_observations"],{
+            "complete_tree_samples":2,
+            "tree_samples_with_positive_reread":1,
+            "positive_reread_member_observations":1,
+            "max_reread_members_in_one_sample":1})
+        self.assertEqual(result["peak_rss"],3072)
+
+        incomplete={**good,103:record(103,rss=None)}
+        tables=iter([good,incomplete])
+        def fail_exit():
+            raise GuardExceeded("identity_lost")
+        with self.assertRaises(GuardExceeded) as caught:
+            watch.watch_bound(bound,limit=10000,wall_seconds=10,running=lambda:True,
+                  snapshot=lambda:next(tables),measure=lambda:None,stop=lambda _:PROOF,
+                  sleep=lambda _:None,strict_proof=True,attest_exit=fail_exit)
+        self.assertEqual(caught.exception.guard_result["rss_reread_observations"],{
+            "complete_tree_samples":1,
+            "tree_samples_with_positive_reread":1,
+            "positive_reread_member_observations":1,
+            "max_reread_members_in_one_sample":1})
