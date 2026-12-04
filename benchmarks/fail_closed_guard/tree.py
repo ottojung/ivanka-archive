@@ -57,6 +57,7 @@ def failure_detail(pid, record, scope):
             "rss_present": record.get("rss") is not None,
             "rss_reread": record.get("rss_reread"),
             "missing_rss_stat": record.get("missing_rss_stat"),
+            "pidfd_exit_proven": record.get("pidfd_exit_proven"),
             "stat_first_error": record.get("stat_first_error"),
             "stat_second_error": record.get("stat_second_error"),
             "status_error": record.get("status_error"),
@@ -66,13 +67,21 @@ def failure_detail(pid, record, scope):
 
 
 def proven_exited_member(pid, record, anchor_pid):
-    """Two stat reads proved exit of this exact, non-anchor process."""
-    return (anchor_pid is not None and pid != anchor_pid
-            and record.get("pid") == pid and record.get("rss") is None
-            and record.get("exit_proven") is True and record.get("state") in EXIT_STATES
-            and record.get("structural_unavailable") is False
-            and type(record.get("starttime")) is int and record["starttime"] > 0
-            and record.get("pid_ns") is not None and record.get("ppid") is not None
+    """Exact two-stat or prebound kernel pidfd exit of a non-anchor process."""
+    identity = (anchor_pid is not None and pid != anchor_pid
+                and record.get("pid") == pid and record.get("rss") is None
+                and record.get("structural_unavailable") is False
+                and type(record.get("starttime")) is int and record["starttime"] > 0
+                and record.get("pid_ns") is not None and record.get("ppid") is not None)
+    if not identity:
+        return False
+    if record.get("pidfd_exit_proven") is True:
+        return (bool(record.get("cgroup")) and record.get("stat_first_error") is None
+                and record.get("rss_reread") not in ("identity_changed", "PermissionError")
+                and (record.get("missing_rss_stat") or {}).get("status") not in ("identity_changed", "PermissionError")
+                and record.get("stat_second_error") in (None, "FileNotFoundError", "ProcessLookupError")
+                and record.get("status_error") in (None, "FileNotFoundError", "ProcessLookupError"))
+    return (record.get("exit_proven") is True and record.get("state") in EXIT_STATES
             and all(record.get(k) is None for k in
                     ("stat_first_error", "stat_second_error", "status_error")))
 

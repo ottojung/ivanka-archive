@@ -15,6 +15,7 @@ never converted to zero.
 import hashlib
 import os
 from pathlib import Path
+from . import pidfd_exit
 
 EXIT_STATES = frozenset(("Z", "X", "x"))
 
@@ -124,16 +125,24 @@ def _record(entry):
     except OSError as exc:
         record["cmdline_error"] = type(exc).__name__
     try:
-        record["rss"] = _status_rss(entry)
-    except OSError as exc:
-        record["status_error"] = type(exc).__name__
-    try:
         record["cgroup"] = (entry / "cgroup").read_text().strip()
     except OSError:
         pass
-    # Frequent snapshots (especially pilot runs) must not pay a second stat
-    # read for every process. Only a null VmRSS needs an exit proof; a readable
-    # RSS already provides the real measurement.
+    fd = pidfd_exit.open_bound(entry, first, record, _stat)
+    try:
+        return _read_rss(entry, first, record, fd)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_rss(entry, first, record, fd):
+    try:
+        record["rss"] = _status_rss(entry)
+    except OSError as exc:
+        record["status_error"] = type(exc).__name__
+    # Preserve the existing exact two-stat and positive-RSS-reread paths.
+    # A prebound pidfd can independently prove a subsequently reaped task.
     if first is not None and record["rss"] is None:
         try:
             second = _stat(entry)
@@ -155,6 +164,8 @@ def _record(entry):
         record["missing_rss_stat"] = _missing_rss_stat(entry, first)
     if any(record[key] is None for key in ("ppid", "starttime", "pid_ns")):
         record["structural_unavailable"] = True
+    if pidfd_exit.prove(fd, record):
+        record["pidfd_exit_proven"] = True
     return record
 
 
