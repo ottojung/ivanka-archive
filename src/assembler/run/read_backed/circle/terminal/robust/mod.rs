@@ -1,7 +1,9 @@
 //! Recover an entire observed chunk, never a per-base mosaic.
 use super::{rc, Reads, CHUNK};
 use std::collections::HashMap;
+mod paired;
 mod vote;
+pub(super) use paired::next as paired_next;
 
 pub(super) fn next(sequence: &[u8], reads: &Reads) -> Option<[u8; CHUNK]> {
     const ANCHOR: usize = 64;

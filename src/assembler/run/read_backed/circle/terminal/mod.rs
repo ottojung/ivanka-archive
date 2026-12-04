@@ -15,6 +15,7 @@ pub(in super::super) fn recover_entries(
     sequence: &[u8],
     reads: &Reads,
     native_len: usize,
+    paired: bool,
 ) -> Vec<Entry> {
     if repaired
         && entries.len() == 1
@@ -25,6 +26,7 @@ pub(in super::super) fn recover_entries(
             &mut entries[0].1,
             reads,
             native_len.saturating_sub(sequence.len()),
+            paired,
         );
         let length = entries[0].1.len();
         if let Some((name, _)) = entries[0].0.rsplit_once(" len=") {
