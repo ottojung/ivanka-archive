@@ -9,9 +9,35 @@ pub(super) fn near_boundary(support: usize, total: usize) -> bool {
     deficit * deficit <= 9 * total as u64 * 15 * 85
 }
 
+/// A deliberately high-margin fallback: both independently placed fractions
+/// must exceed the nominal boundary by five percentage points, and agree.
+pub(super) fn strong_agreement(pair: usize, placed: usize, mate: usize, assigned: usize) -> bool {
+    if placed == 0
+        || assigned == 0
+        || pair > placed
+        || mate > assigned
+        || pair * 5 < placed
+        || mate * 5 < assigned
+    {
+        return false;
+    }
+    let a = pair as u64 * assigned as u64;
+    let b = mate as u64 * placed as u64;
+    a.abs_diff(b) * 20 <= placed as u64 * assigned as u64
+}
+
 #[cfg(test)]
 mod tests {
-    use super::near_boundary;
+    use super::{near_boundary, strong_agreement};
+
+    #[test]
+    fn high_margin_independent_agreement() {
+        assert!(strong_agreement(30, 100, 300, 1000));
+        assert!(strong_agreement(20, 100, 250, 1000));
+        assert!(!strong_agreement(19, 100, 250, 1000));
+        assert!(!strong_agreement(30, 100, 360, 1000));
+        assert!(!strong_agreement(0, 0, 0, 0));
+    }
 
     #[test]
     fn boundary_uncertainty_decreases_with_sample_size() {

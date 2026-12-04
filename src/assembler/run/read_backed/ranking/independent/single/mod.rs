@@ -33,7 +33,7 @@ fn supplement(
     }
     let placed = masks.iter().filter(|&&m| m != 0).count();
     let exact = masks.iter().filter(|&&m| m == 1 << i).count();
-    if placed * 3 < masks.len() * 2 || exact < 100 || exact * 10 < placed {
+    if exact < 100 || exact * 10 < placed || placed * 4 < masks.len() {
         return None;
     }
     let counts = single_counts(&Index::new(sequence), &Index::new(&contigs[i]), reads);
@@ -41,6 +41,7 @@ fn supplement(
     eprintln!("IVANKA_SINGLE_MATE component={i} complete={exact}/{placed} single={counts:?}");
     (assigned * 3 >= masks.len() * 2
         && counts[3] * 100 <= masks.len()
-        && threshold::near_boundary(counts[2], assigned))
+        && ((placed * 3 >= masks.len() * 2 && threshold::near_boundary(counts[2], assigned))
+            || threshold::strong_agreement(exact, placed, counts[2], assigned)))
     .then_some(i)
 }
