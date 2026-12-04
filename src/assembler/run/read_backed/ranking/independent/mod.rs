@@ -5,6 +5,7 @@ mod evidence;
 mod identity_tests;
 mod placement;
 mod primary;
+mod single;
 pub(in super::super) use primary::prefer;
 mod report;
 #[cfg(test)]
@@ -37,15 +38,14 @@ pub(in super::super) fn append(
     if !choice::primary_supported(&masks, primary) {
         return;
     }
-    for index in choice::additional(&masks, &eligible, primary, 16 - output.len()) {
-        let seq = &contigs[index];
-        eprintln!(
-            "IVANKA_INDEPENDENT_CONDITIONED_PAIR component={index} len={}",
-            seq.len()
-        );
-        output.push((
-            format!(">ivanka_{} len={}", index + 1, seq.len()),
-            seq.clone(),
-        ));
-    }
+    let additional = single::choose(
+        contigs,
+        reads,
+        stats,
+        &eligible,
+        primary,
+        &output[0].1,
+        &masks,
+    );
+    single::emit(output, contigs, additional);
 }

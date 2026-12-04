@@ -32,6 +32,10 @@ impl<'a> Index<'a> {
         matches.next().is_none().then_some(first)
     }
 
+    pub(super) fn single(&self, forward: &[u8], reverse: &[u8]) -> bool {
+        self.unique(forward).is_some() ^ self.unique(reverse).is_some()
+    }
+
     // Same-contig, inward-facing uniquely placed complete mates. A generous
     // short-read span bound excludes widely separated accidental matches.
     pub(super) fn inward(&self, left: &[u8], right_rc: &[u8]) -> bool {
