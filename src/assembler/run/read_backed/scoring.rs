@@ -1,4 +1,4 @@
-use super::{index::Hits, Reads, K};
+use super::{index, index::Hits, Reads, K};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Statistics {
@@ -21,7 +21,9 @@ pub(super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -> Statisti
                 continue;
             }
             for pos in (0..=read.len() - K).step_by(2) {
-                if let Some(locations) = hits.get(&read[pos..pos + K]) {
+                if let Some(locations) =
+                    index::key(&read[pos..pos + K]).and_then(|key| hits.get(&key))
+                {
                     for &(candidate, locus) in locations {
                         matched.entry(candidate).or_default().insert(locus);
                     }
