@@ -1,4 +1,5 @@
 use super::{decode, extend, HashSet, Reads};
+mod selection;
 
 /// Independently examine the highest-depth seeds within the rescue budget.
 /// Repeated seed identities are skipped; contigs are not consumed or merged.
@@ -9,19 +10,9 @@ pub(super) fn assemble_deep(
     rescue_limit: usize,
     attempted_seeds: &HashSet<u64>,
 ) {
-    let mut deep = reads
-        .seed_counts
-        .iter()
-        .filter(|(_, count)| **count >= 15)
-        .map(|(&seed, &count)| (seed, count))
-        .collect::<Vec<_>>();
-    deep.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let deep = selection::new_seeds(&reads.seed_counts, attempted_seeds);
     let mut rescued = 0usize;
     for (seed, count) in deep.into_iter().take(rescue_limit) {
-        // Re-running deterministic extension on an identical anchor adds no contig.
-        if attempted_seeds.contains(&seed) {
-            continue;
-        }
         let (seq, support) = extend(decode(seed), &reads, 4, 1);
         if seq.is_empty() {
             continue;
