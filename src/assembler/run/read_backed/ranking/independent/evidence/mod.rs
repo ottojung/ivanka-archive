@@ -1,15 +1,17 @@
 use super::{placement::Index, Reads};
+mod support;
 use std::collections::HashMap;
+pub(super) use support::PairEvidence;
 
 // Deduplicate by both canonical read sequences, regardless of mate order.
 // OR valid observed placement masks so orientation duplicates vote only once.
 // Only complete uniquely placed mates can set a candidate bit.
-pub(super) fn masks(
+pub(super) fn collect(
     contigs: &[Vec<u8>],
     reads: &Reads,
     eligible: &[bool],
     primary: Option<(usize, &[u8])>,
-) -> Vec<u16> {
+) -> PairEvidence {
     let indexes: Vec<_> = contigs
         .iter()
         .zip(eligible)
@@ -29,13 +31,22 @@ pub(super) fn masks(
         let a = pair[0].as_slice().min(pair[1].as_slice());
         let b = pair[2].as_slice().min(pair[3].as_slice());
         let identity = (a.min(b), a.max(b));
-        let mut mask = 0u16;
+        let (mut mask, mut compatible) = (0u16, 0u16);
         for (i, index) in indexes.iter().enumerate() {
-            if index.as_ref().is_some_and(|idx| idx.paired(pair)) {
-                mask |= 1 << i;
+            if let Some(idx) = index {
+                let exact = idx.paired(pair);
+                if exact {
+                    mask |= 1 << i;
+                }
+                if exact || (primary.is_some() && idx.compatible(pair)) {
+                    compatible |= 1 << i;
+                }
             }
         }
-        *distinct.entry(identity).or_insert(0u16) |= mask;
+        let entry = distinct.entry(identity).or_insert((0u16, 0u16));
+        entry.0 |= mask;
+        entry.1 |= compatible;
     }
-    distinct.into_values().collect()
+    let (unique, compatible) = distinct.into_values().unzip();
+    PairEvidence { unique, compatible }
 }

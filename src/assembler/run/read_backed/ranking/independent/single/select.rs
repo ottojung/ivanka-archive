@@ -1,3 +1,4 @@
+use super::PairEvidence;
 use super::{choice, supplement, Entry, Reads, Statistics};
 pub(in super::super) fn choose(
     contigs: &[Vec<u8>],
@@ -6,12 +7,18 @@ pub(in super::super) fn choose(
     eligible: &[bool],
     primary: usize,
     sequence: &[u8],
-    masks: &[u16],
+    masks: &PairEvidence,
 ) -> Vec<usize> {
-    let mut result = choice::additional(masks, eligible, primary, 15);
+    let mut result = choice::additional(&masks.unique, &masks.compatible, eligible, primary, 15);
     if result.is_empty() {
         result.extend(supplement(
-            contigs, reads, stats, eligible, primary, sequence, masks,
+            contigs,
+            reads,
+            stats,
+            eligible,
+            primary,
+            sequence,
+            &masks.unique,
         ));
     }
     result

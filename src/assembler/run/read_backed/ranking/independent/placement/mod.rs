@@ -1,3 +1,4 @@
+mod possible;
 use super::{encode, K};
 use std::collections::HashMap;
 

@@ -45,7 +45,7 @@ fn duplicates_and_mate_swaps_are_one_original_sequence_pair() {
         overlength_rejections: Default::default(),
         overhang_cache: Default::default(),
     };
-    let mut masks = evidence::masks(&contigs, &reads, &[true, true], None);
+    let mut masks = evidence::collect(&contigs, &reads, &[true, true], None).unique;
     masks.sort_unstable();
     assert_eq!(masks, vec![1, 2]);
 }

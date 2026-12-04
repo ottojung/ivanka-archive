@@ -1,5 +1,5 @@
 //! Estimate disjoint component abundance using uniquely assignable individual mates.
-use super::{choice, placement::Index, Entry, Reads, Statistics, K};
+use super::{choice, evidence::PairEvidence, placement::Index, Entry, Reads, Statistics, K};
 use std::collections::HashSet;
 mod counts;
 mod select;

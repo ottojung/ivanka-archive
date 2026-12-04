@@ -3,6 +3,7 @@
 // placement success may differ by genome, read error and contig length.
 pub(super) fn additional(
     masks: &[u16],
+    compatible: &[u16],
     eligible: &[bool],
     primary: usize,
     slots: usize,
@@ -24,7 +25,8 @@ pub(super) fn additional(
             .filter_map(|i| {
                 let count = masks
                     .iter()
-                    .filter(|&&m| m & selected == 0 && m & (1 << i) != 0)
+                    .zip(compatible)
+                    .filter(|&(&m, &c)| c & selected == 0 && m & (1 << i) != 0)
                     .count();
                 (count * 100 >= denominator * 15).then_some((count, std::cmp::Reverse(i)))
             })

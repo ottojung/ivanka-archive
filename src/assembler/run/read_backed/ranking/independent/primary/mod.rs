@@ -37,8 +37,8 @@ pub(in super::super::super) fn prefer(
     if eligible.iter().filter(|&&e| e).count() < 2 {
         return primary;
     }
-    let masks = evidence::masks(contigs, reads, &eligible, None);
-    let best = choose(&masks, &eligible, primary);
+    let masks = evidence::collect(contigs, reads, &eligible, None);
+    let best = choose(&masks.unique, &eligible, primary);
     if best != primary {
         eprintln!("IVANKA_PRIMARY_COMPLETE_PAIR previous={primary} selected={best}");
     }

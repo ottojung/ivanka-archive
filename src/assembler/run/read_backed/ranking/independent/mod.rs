@@ -33,9 +33,9 @@ pub(in super::super) fn append(
     if eligible.iter().filter(|&&yes| yes).count() < 2 {
         return;
     }
-    let masks = evidence::masks(contigs, reads, &eligible, Some((primary, &output[0].1)));
-    report::support(&masks, &eligible, primary);
-    if !choice::primary_supported(&masks, primary) {
+    let masks = evidence::collect(contigs, reads, &eligible, Some((primary, &output[0].1)));
+    report::support(&masks.unique, &eligible, primary);
+    if !choice::primary_supported(&masks.unique, primary) {
         return;
     }
     let additional = single::choose(
