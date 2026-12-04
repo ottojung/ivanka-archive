@@ -7,6 +7,7 @@ fn breadth_pair_support_beats_short_count_bias() {
         depth: vec![],
         pairs: vec![410, 578],
         coverage: vec![1116, 420],
+        linked_breadth: vec![1116u128.pow(2), 420u128.pow(2)],
     };
     assert_eq!(ranking::best(&contigs, &stats), 0);
 }
@@ -18,6 +19,7 @@ fn narrow_dense_contig_can_beat_long_unsupported_extension() {
         depth: vec![],
         pairs: vec![8416, 3191],
         coverage: vec![466, 1220],
+        linked_breadth: vec![466u128.pow(2), 1220u128.pow(2)],
     };
     assert_eq!(ranking::best(&contigs, &stats), 1);
 }

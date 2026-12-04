@@ -26,6 +26,7 @@ fn alternative_path_count_does_not_change_local_read_support() {
         assert_eq!(alternatives.coverage[i], solo.coverage[0]);
         assert_eq!(alternatives.pairs[i], solo.pairs[0]);
         assert_eq!(alternatives.depth[i], solo.depth[0]);
+        assert_eq!(alternatives.linked_breadth[i], solo.linked_breadth[0]);
     }
     assert_eq!(alternatives.coverage[16], 0);
 }
