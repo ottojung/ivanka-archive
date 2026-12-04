@@ -1,3 +1,4 @@
+mod sample;
 use super::{index::Hits, Reads, K};
 use std::collections::{HashMap, HashSet};
 
@@ -14,7 +15,7 @@ pub(super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -> Statisti
         .map(|seq| vec![0; seq.len().saturating_sub(K - 1)])
         .collect::<Vec<_>>();
     let mut pairs = vec![0usize; contigs.len()];
-    for oriented in reads.seqs.chunks_exact(4).take(80_000) {
+    for oriented in sample::pairs(&reads.seqs) {
         let mut matched = HashMap::<usize, HashSet<usize>>::new();
         for read in [&oriented[0], &oriented[2]] {
             if read.len() < K {
