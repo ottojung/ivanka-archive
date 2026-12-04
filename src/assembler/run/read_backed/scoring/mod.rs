@@ -1,4 +1,5 @@
-use super::{index::Hits, Reads, K};
+use super::{index::Hits, rolling_canonical_kmers, Reads, K};
+mod breadth;
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Statistics {
@@ -38,9 +39,10 @@ pub(super) fn count(contigs: &[Vec<u8>], reads: &Reads, hits: &Hits) -> Statisti
             }
         }
     }
-    let coverage = depth
+    let coverage = contigs
         .iter()
-        .map(|d| d.iter().filter(|&&v| v >= 3).count())
+        .zip(&depth)
+        .map(|(seq, d)| breadth::distinct(seq, d))
         .collect();
     Statistics {
         depth,

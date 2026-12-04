@@ -1,7 +1,7 @@
 use super::scoring::Statistics;
 use std::cmp::Ordering;
 
-/// Read-covered breadth squared, weighted by supporting original fragments.
+/// Distinct read-supported canonical breadth squared, weighted by supporting original fragments.
 fn compare(a: usize, b: usize, contigs: &[Vec<u8>], stats: &Statistics) -> Ordering {
     let (x, y) = (stats.coverage[a] as u128, stats.coverage[b] as u128);
     let (p, q) = (stats.pairs[a] as u128, stats.pairs[b] as u128);
