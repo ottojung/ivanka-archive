@@ -1,3 +1,4 @@
+mod near;
 use super::{encode, K};
 use std::collections::HashMap;
 
@@ -20,7 +21,7 @@ impl<'a> Index<'a> {
         }
     }
 
-    fn unique(&self, read: &[u8]) -> Option<usize> {
+    fn unique_exact(&self, read: &[u8]) -> Option<usize> {
         let key = encode(read.get(..K)?)?;
         let mut matches = self
             .locations
@@ -30,6 +31,14 @@ impl<'a> Index<'a> {
             .filter(|&i| self.sequence.get(i..i + read.len()) == Some(read));
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
+    }
+
+    fn unique(&self, read: &[u8]) -> Option<usize> {
+        if read.len() < 2 * K {
+            self.unique_exact(read)
+        } else {
+            self.unique_near(read)
+        }
     }
 
     // Same-contig, inward-facing uniquely placed complete mates. A generous

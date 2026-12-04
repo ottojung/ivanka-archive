@@ -3,6 +3,8 @@ mod choice;
 mod evidence;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod mismatch_tests;
 mod placement;
 #[cfg(test)]
 mod tests;
@@ -35,7 +37,7 @@ pub(in super::super) fn append(
     for index in choice::additional(&masks, &eligible, primary, 16 - output.len()) {
         let seq = &contigs[index];
         eprintln!(
-            "IVANKA_INDEPENDENT_EXACT_PAIR component={index} len={}",
+            "IVANKA_INDEPENDENT_SINGLE_SUBSTITUTION_PAIR component={index} len={}",
             seq.len()
         );
         output.push((
