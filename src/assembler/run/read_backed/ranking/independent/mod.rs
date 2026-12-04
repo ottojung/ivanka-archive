@@ -4,6 +4,8 @@ mod evidence;
 #[cfg(test)]
 mod identity_tests;
 mod placement;
+mod primary;
+pub(in super::super) use primary::prefer;
 mod report;
 #[cfg(test)]
 mod tests;

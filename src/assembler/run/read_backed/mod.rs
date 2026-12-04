@@ -21,7 +21,7 @@ pub(super) fn write(path: &str, contigs: &[Vec<u8>], reads: &Reads) -> io::Resul
     }
     let hits = index::build(contigs);
     let statistics = scoring::count(contigs, reads, &hits);
-    let chosen = ranking::best(contigs, &statistics);
+    let chosen = ranking::best_with_pairs(contigs, reads, &statistics);
     let repaired = circle::repair(&contigs[chosen], &statistics.depth[chosen], reads);
     let (sequence, depth): (&[u8], &[u32]) = match &repaired {
         Some((seq, depths)) => (seq, depths),

@@ -26,3 +26,7 @@ pub(super) fn best(contigs: &[Vec<u8>], stats: &Statistics) -> usize {
         .min_by(|&a, &b| compare(a, b, contigs, stats))
         .expect("caller requires at least one contig")
 }
+
+pub(super) fn best_with_pairs(contigs: &[Vec<u8>], reads: &Reads, stats: &Statistics) -> usize {
+    independent::prefer(contigs, reads, stats, best(contigs, stats))
+}
