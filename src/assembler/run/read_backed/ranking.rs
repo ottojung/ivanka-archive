@@ -23,3 +23,11 @@ pub(super) fn best(contigs: &[Vec<u8>], stats: &Statistics) -> usize {
         .min_by(|&a, &b| compare(a, b, contigs, stats))
         .expect("caller requires at least one contig")
 }
+
+pub(super) fn log(count: usize, chosen: usize, statistics: &Statistics) {
+    eprintln!(
+        "IVANKA_READ_BACKED_SELECTION native {} selected [{}] covered_31mers [{}] supporting_pairs [{}] read_support_products [{}]",
+        count, chosen, statistics.coverage[chosen], statistics.pairs[chosen],
+        statistics.coverage[chosen] * statistics.pairs[chosen]
+    );
+}

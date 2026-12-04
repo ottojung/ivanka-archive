@@ -1,4 +1,8 @@
+mod extra;
+mod novelty;
 use super::trimming;
+use super::{canonical_kmer, Entry, K};
+pub(super) use extra::append;
 
 /// Retain the densest major evidence island only when clipping is justified.
 pub(super) fn bounds(sequence: &[u8], depth: &[u32]) -> (usize, usize) {

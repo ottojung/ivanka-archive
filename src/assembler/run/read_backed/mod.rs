@@ -10,7 +10,7 @@ mod tests;
 mod tiling;
 mod trimming;
 
-use super::{encode, rc, Reads, K};
+use super::{canonical_kmer, encode, rc, Reads, K};
 use std::io;
 
 type Entry = (String, Vec<u8>);
@@ -35,18 +35,20 @@ pub(super) fn write(path: &str, contigs: &[Vec<u8>], reads: &Reads) -> io::Resul
     let clipped = &sequence[start..end];
     let observed = &depth[start..end.saturating_sub(K - 1).max(start)];
     let selected = tiling::partition(&header, clipped, observed);
-    let selected = circle::recover_entries(
+    let mut selected = circle::recover_entries(
         selected,
         repaired.is_some(),
         sequence,
         reads,
         contigs[chosen].len(),
     );
-    eprintln!(
-        "IVANKA_READ_BACKED_SELECTION native {} selected [{}] covered_31mers [{}] supporting_pairs [{}] read_support_products [{}]",
-        contigs.len(), chosen, statistics.coverage[chosen], statistics.pairs[chosen],
-        statistics.coverage[chosen] * statistics.pairs[chosen]
+    island::append(
+        &mut selected,
+        sequence,
+        depth,
+        (start, end),
+        repaired.is_none(),
     );
-    output::write(path, &selected)?;
-    Ok(selected.len())
+    ranking::log(contigs.len(), chosen, &statistics);
+    output::write(path, &selected).map(|()| selected.len())
 }
