@@ -28,6 +28,25 @@ def _stat(entry):
     return after[0], int(after[1]), int(after[2]), int(after[19])
 
 
+def _missing_rss_stat(entry, first):
+    """Diagnostic only: a later stat cannot authorize omission or zero RSS."""
+    try:
+        raw = (entry / "stat").read_text()
+        if int(raw.split(" ", 1)[0]) != int(entry.name):
+            raise ValueError("stat PID differs from proc entry")
+        after = raw.rsplit(")", 1)[1].split()
+        identity = (int(after[1]), int(after[2]), int(after[19]))
+        if identity != first[1:]:
+            return {"status": "identity_changed"}
+        flags, threads, pages = int(after[6]), int(after[17]), int(after[21])
+        if min(flags, threads, pages) < 0:
+            raise ValueError("negative diagnostic field")
+        return {"status": "observed", "state": after[0],
+                "flags": flags, "num_threads": threads, "rss_pages": pages}
+    except (OSError, ValueError, IndexError) as exc:
+        return {"status": type(exc).__name__}
+
+
 def _status_rss(entry):
     for line in (entry / "status").read_text().splitlines():
         if line.startswith("VmRSS:"):
@@ -132,6 +151,8 @@ def _record(entry):
             # Diagnostic only. No error class is an exit proof; a later probe
             # may not skip a live or ambiguous RSS observation.
             record["stat_second_error"] = type(exc).__name__
+    if first is not None and record["rss"] is None and not record["exit_proven"]:
+        record["missing_rss_stat"] = _missing_rss_stat(entry, first)
     if any(record[key] is None for key in ("ppid", "starttime", "pid_ns")):
         record["structural_unavailable"] = True
     return record

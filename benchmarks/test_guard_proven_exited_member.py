@@ -189,3 +189,32 @@ class ExitedMemberTests(unittest.TestCase):
             "tree_samples_with_positive_reread":1,
             "positive_reread_member_observations":1,
             "max_reread_members_in_one_sample":1})
+
+    def test_missing_rss_stat_is_diagnostic_not_exit_proof(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = Path(tmp) / "101"
+            entry.mkdir()
+            fields = ["0"] * 22
+            fields[0], fields[1], fields[2] = "R", "100", "100"
+            fields[6], fields[17], fields[19], fields[21] = "4", "1", "111", "0"
+            def write_stat(pid=101):
+                (entry / "stat").write_text(str(pid) + " (name) with paren) " + " ".join(fields))
+            write_stat()
+            obs = proc._missing_rss_stat(entry, ("R", 100, 100, 111))
+            self.assertEqual(obs, {"status":"observed", "state":"R",
+                                  "flags":4, "num_threads":1, "rss_pages":0})
+            bad = record(101, rss=None, state="R", missing_rss_stat=obs)
+            with self.assertRaises(GuardExceeded) as caught:
+                tree.rss_bytes({100:record(100),101:bad}, {100,101}, anchor_pid=100)
+            self.assertEqual(caught.exception.measurement_detail["missing_rss_stat"], obs)
+            fields[19] = "112"
+            write_stat()
+            self.assertEqual(proc._missing_rss_stat(entry, ("R",100,100,111)),
+                             {"status":"identity_changed"})
+            fields[19] = "111"
+            write_stat(pid=102)
+            self.assertEqual(proc._missing_rss_stat(entry, ("R",100,100,111)),
+                             {"status":"ValueError"})
+            (entry / "stat").write_text("101 (broken) R")
+            self.assertEqual(proc._missing_rss_stat(entry, ("R",100,100,111)),
+                             {"status":"IndexError"})
