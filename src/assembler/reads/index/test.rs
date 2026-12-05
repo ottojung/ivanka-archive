@@ -1,4 +1,5 @@
 mod generator;
+mod order;
 use super::{build_index, encode, HashMap, INDEX_STEP, K};
 
 #[test]
@@ -22,13 +23,11 @@ fn rolling_index_matches_full_windows() {
             }
         }
         let actual = build_index(&[seq])
-            .into_iter()
+            .iter()
             .map(|(k, v)| {
                 (
                     k,
-                    v.into_iter()
-                        .map(|hit| (hit.read, hit.pos))
-                        .collect::<Vec<_>>(),
+                    v.iter().map(|hit| (hit.read, hit.pos)).collect::<Vec<_>>(),
                 )
             })
             .collect::<HashMap<_, _>>();
