@@ -190,13 +190,15 @@ def progress(inv, rows, resources=None):
             counts[tool]["observed" if tool in arms else "pending"]+=1
             if tool not in arms:pending.append({"parent":name,"tool":tool})
     compared=[r for r in rows if "ivanka" in r["results"]]
+    from .p1_observed_pairs import observed_pairs
     return {"schema":SCHEMA,"cohort_adopted":False,"qualification_claim":False,
             "selected_count":len(original_cases|replacements),
             "candidate_observed":len(compared),
             "original_candidate_observed":len(original_cases&{r["id"] for r in compared}),
             "replacement_candidate_observed":len(replacements&{r["id"] for r in compared}),
             "arm_counts":counts,"pending":pending,
-            "sample_progress":original.sample_progress(compared,resources)}
+            "sample_progress":original.sample_progress(compared,resources),
+            "observed_pair_diagnostics":observed_pairs(compared,original.BASELINES,resources)}
 
 
 def missing_existing_folder(entry):
