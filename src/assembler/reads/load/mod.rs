@@ -9,6 +9,7 @@ use std::io;
 type LoadedPairs = (Vec<Vec<u8>>, HashMap<u64, u32>, usize);
 mod pairs;
 mod seed_counts;
+mod shared_tail;
 mod validate;
 pub(super) use seed_counts::count_sampled_seed_kmers;
 impl Reads {
